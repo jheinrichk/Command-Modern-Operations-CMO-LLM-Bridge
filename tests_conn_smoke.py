@@ -1545,6 +1545,120 @@ def test_llm_key_migration():
               cfg.folder("in_folder") == ROOT / "LUA Output txt bc too big", str(cfg.folder("in_folder")))
 
 
+def test_click_order():
+    print("click and key order of a live cycle (simulated screen)")
+    import re as _re
+    import conn.clipio as C
+    import conn.engine as E
+    from conn.anchors import AnchorResolver
+    from conn.winmgr import Rect, WindowManager
+
+    anchors = dict(TEST_ANCHORS)
+    anchors["llm_scroll_bottom"] = {"window": "llm", "mode": "frac", "dx": 0.5, "dy": 0.8}
+    rects = {"llm": Rect(0, 0, 1000, 1000), "cmo_lua": Rect(1000, 0, 1000, 1000),
+             "cmo": Rect(2000, 0, 1500, 1000), "conn": Rect(3500, 0, 300, 1000)}
+
+    class WM(WindowManager):
+        def rect(self, key):
+            return rects.get(key)
+
+    def run(paste_max):
+        cfgp = Path(tempfile.mkdtemp()) / "bridge_config.json"
+        cfgp.write_text(json.dumps({"anchors": anchors}), encoding="utf-8")
+        cfg = Config(cfgp)
+        for k, v in (("timing.llm_output_wait_seconds", 0), ("timing.pause_after_paste_seconds", 0),
+                     ("timing.llm_scroll_bottom_settle_seconds", 0), ("bridge.max_cycles", 3),
+                     ("bridge.copy_clipboard_settle_seconds", 0.5), ("timing.sim_settle_seconds", 0),
+                     ("io.paste_max_chars", paste_max), ("io.attach_method", "ctrl_u"),
+                     ("io.sessions_folder", str(Path(tempfile.mkdtemp()) / "s"))):
+            cfg.set(k, v)
+        wm = WM(cfg)
+        res = AnchorResolver(cfg, wm)
+        pts = {res.resolve(n): n for n in anchors}
+        log = []
+        w = {"focus": None, "clip": "", "sel": False, "lua": "", "out": "", "prompt": "",
+             "reply": "", "page": "", "n": 0}
+        replies = ["print('built')\nprint('BRIDGE_CONTROL: RUNFOR=60')\n"
+                   "print('NEXT_RECOMMENDED_STATE: DEPLOY')",
+                   "print('deployed')\nprint('NEXT_RECOMMENDED_STATE: DONE')"]
+
+        class Clip(object):
+            @staticmethod
+            def copy(t):
+                w["clip"] = t
+
+            @staticmethod
+            def paste():
+                return w["clip"]
+
+        class PG(object):
+            def moveTo(self, x, y, duration=0):
+                pass
+
+            def click(self, x, y):
+                name = pts.get((x, y), "?")
+                log.append(name)
+                w["focus"], w["sel"] = name, False
+                if name == "llm_code_copy":
+                    w["clip"] = w["reply"]
+                elif name == "cmo_execute":
+                    lits = _re.findall(r"print\(\s*'([^']*)'\s*\)|print\(\s*\"([^\"]*)\"\s*\)", w["lua"])
+                    w["out"] = "\n".join(a or b for a, b in lits)
+                elif name == "llm_submit":
+                    w["reply"] = replies[min(w["n"], len(replies) - 1)]
+                    w["n"] += 1
+                    w["page"] = w["prompt"] + "\n\n" + w["reply"]
+
+            def hotkey(self, *keys):
+                k = "+".join(keys)
+                log.append("[" + k + "]")
+                if k == "ctrl+a":
+                    w["sel"] = True
+                elif k == "ctrl+c" and w["sel"]:
+                    w["clip"] = w["out"] if w["focus"] == "cmo_output_area" else w["page"]
+                elif k == "ctrl+v":
+                    if w["focus"] == "llm_input":
+                        w["prompt"] = w["clip"]
+                    elif w["focus"] == "cmo_lua_input":
+                        w["lua"] = w["clip"]
+
+            def press(self, key):
+                log.append("[" + key + "]")
+
+        saved = (E.pyautogui, C.pyperclip)
+        E.pyautogui, C.pyperclip = PG(), Clip
+        try:
+            eng = E.Engine(cfg, wm, res)
+            eng.act._pause = lambda s=None: None
+            eng._wait = lambda s, label="": None
+            errs = []
+            eng.emit = lambda kind, **f: errs.append(f.get("text")) if kind == "error" else None
+            eng.set_dry_run(False)
+            ok, _msg = eng.start("design", {"scenario_prompt": "Place one destroyer.",
+                                            "start_stage": "DESIGN"})
+            for _ in range(600):
+                time.sleep(0.05)
+                if not eng.state["running"]:
+                    break
+        finally:
+            E.pyautogui, C.pyperclip = saved
+        return ok and not errs, " > ".join(log)
+
+    send = "llm_input > [ctrl+a] > [delete] > "
+    reply = ("llm_submit > llm_code_copy > [pagedown] > [pagedown] > llm_scroll_bottom > "
+             "llm_code_copy > llm_code_copy > [ctrl+a] > [ctrl+c] > ")
+    lua = ("cmo_lua_input > [ctrl+a] > [delete] > [ctrl+v] > cmo_execute > "
+           "cmo_output_area > [ctrl+a] > [ctrl+c] > ")
+    test_window = "cmo_play_pause > cmo_play_pause > cmo_output_area > [ctrl+a] > [ctrl+c]"
+    ok, seq = run(10 ** 6)
+    check("plain paste cycle: send, copy (Page Downs, jump-to-bottom, Copy), guard, run, read",
+          ok and seq.startswith(send + "[ctrl+v] > " + reply + lua + test_window), seq[:400])
+    ok, seq = run(1500)
+    check("oversized prompt: Ctrl+U, file name, Open, pointer, then the same cycle",
+          ok and seq.startswith(send + "llm_input > [ctrl+u] > [ctrl+v] > [enter] > "
+                                "llm_input > [ctrl+v] > " + reply + lua + test_window), seq[:400])
+
+
 def test_audit_start():
     print("AUDIT opening stage")
     from conn.anchors import AnchorResolver
@@ -1718,7 +1832,7 @@ def main():
               test_ui, test_turn_gate,
               test_query_parsing, test_api_reference_queries, test_db_lookups,
               test_lesson_status, test_curated_campaign_lessons, test_db_update, test_stall_aware_retrieval, test_engine_query_round,
-              test_commander_query_round, test_llm_key_migration, test_agent_guard):
+              test_commander_query_round, test_llm_key_migration, test_click_order, test_agent_guard):
         t()
     print("")
     if FAILS:

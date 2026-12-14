@@ -147,6 +147,20 @@ only place a click position is defined. The order matches the marks:
 A run refuses to start when any of the six does not resolve, naming each one.
 The monitor logs each step as it happens.
 
+The exact clicks and keys of one cycle, checked by `test_click_order` in
+`tests_conn_smoke.py` against a simulated screen:
+
+| Part | Clicks and keys |
+|---|---|
+| Send the prompt | `llm_input`, Ctrl+A, Delete, Ctrl+V, `llm_submit` |
+| Oversized prompt (Ctrl+U route) | `llm_input`, Ctrl+A, Delete, `llm_input`, Ctrl+U, file name (Ctrl+V or `file_dialog_filename`), Enter or `file_dialog_open`, `llm_input`, Ctrl+V (pointer line), `llm_submit` |
+| Oversized prompt (anchors route) | `llm_attach_button`, `llm_attach_menu`, `file_dialog_filename`, Ctrl+V, `file_dialog_open`, then the pointer line and `llm_submit` |
+| Copy the reply | `llm_code_copy` (focus), Page Down x2, `llm_scroll_bottom`, `llm_code_copy` (Copy) |
+| Agent guard | `llm_code_copy` (focus), Ctrl+A, Ctrl+C (reads the page; nothing runs if it stops) |
+| Run the Lua | `cmo_lua_input`, Ctrl+A, Delete, Ctrl+V, `cmo_execute` |
+| Read the result | `cmo_output_area`, Ctrl+A, Ctrl+C (repeated until the END marker) |
+| Test window (RUNFOR) | `cmo_play_pause` (play), wait, `cmo_play_pause` (pause), read the result again |
+
 Step 1 has its own short sequence before the copy button is clicked:
 
 1. click into the reply area (`llm_code_copy`) so the keys reach the chat
