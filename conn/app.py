@@ -11,8 +11,6 @@ Tabs
     Settings     folders, timing, safety
 """
 
-import os
-import re
 import queue
 import threading
 import time
@@ -22,8 +20,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import theme
 from .anchors import AnchorResolver, anchors_to_absolute, migrate_absolute
-from .config import Config, num
-from .engine import Aborted, Engine, Halted
+from .config import Config
+from .engine import Engine
 from .hotkeys import GlobalHotkey
 from .layouts import LayoutManager, rect_to_frac
 from .monitor import MonitorPanel, stamp
@@ -31,6 +29,63 @@ from .overlay import AnchorOverlay, capture_point
 from .preflight import run_preflight, summarize
 from .winmgr import IS_WINDOWS, Rect, WindowManager
 from .tooltips import tip, set_palette as tip_palette
+from . import tooltips as _tooltips
+
+ASSETS = Path(__file__).resolve().parent / "assets"
+ICON_ICO = ASSETS / "conn.ico"
+APP_ID = "CMOLLMBridge.CONN"
+
+
+def _set_app_id():
+    """Give CONN its own taskbar identity on Windows, so the taskbar shows
+    the CONN icon instead of grouping the window under python.exe."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:
+        pass
+
+
+def _apply_icon(root):
+    """Window and taskbar icon. The .ico carries ten sizes drawn for each
+    size; iconphoto covers platforms without .ico support."""
+    photos = []
+    for n in (256, 64, 48, 32, 16):
+        f = ASSETS / "conn_{}.png".format(n)
+        if f.exists():
+            try:
+                photos.append(tk.PhotoImage(master=root, file=str(f)))
+            except tk.TclError:
+                pass
+    if photos:
+        try:
+            root.iconphoto(True, *photos)
+        except tk.TclError:
+            pass
+    root._icon_photos = photos          # keep references alive
+    if IS_WINDOWS and ICON_ICO.exists():
+        try:
+            root.iconbitmap(default=str(ICON_ICO))
+        except tk.TclError:
+            pass
+
+
+def _header_icon(root, line_px):
+    """The CONN mark for the header, sized to about two text lines."""
+    want = max(16, int(line_px * 1.7))
+    best = None
+    for n in (16, 24, 32, 48, 64, 96, 128):
+        f = ASSETS / "conn_{}.png".format(n)
+        if f.exists() and (best is None or abs(n - want) < abs(best[0] - want)):
+            best = (n, f)
+    if not best:
+        return None
+    try:
+        return tk.PhotoImage(master=root, file=str(best[1]))
+    except tk.TclError:
+        return None
 
 MODES = [
     ("design", "Scenario Development"),
@@ -40,57 +95,49 @@ MODES = [
     ("pbem_h2h", "Head to Head PBEM"),
 ]
 MODE_LABELS = {k: v for k, v in MODES}
-DRY_ON_TEXT = "DRY RUN  no clicks or keys"
-DRY_OFF_TEXT = "DRY RUN off  live input"
 LABEL_MODES = {v: k for k, v in MODES}
 
 
 class ConnApp(tk.Tk):
     def __init__(self):
+        _set_app_id()
         super().__init__()
+        _apply_icon(self)
         self.cfg = Config()
+        _tooltips.set_enabled(bool(self.cfg.get("ui.show_tooltips", False)))
+        _tooltips.set_delay(self.cfg.get("ui.tooltip_delay_ms", 900))
         self.title("CONN  -  CMO LLM Bridge")
         # provisional; replaced by _fit_to_content() once the tabs exist so
         # every tab is fully visible at launch on any screen or DPI
         self.geometry("1180x820")
         self.minsize(900, 600)
 
-        self.bus = queue.Queue()
-        # the window watcher, the hotkey thread and the engine run off the Tk
-        # thread; they log through the queue, never by touching widgets
-        self.wm_ = WindowManager(self.cfg, log=self._tlog)
+        self.wm_ = WindowManager(self.cfg, log=self.log)
         self.resolver = AnchorResolver(self.cfg, self.wm_)
         self.layouts = LayoutManager(self.cfg, self.wm_, log=self.log)
+        self.bus = queue.Queue()
         self.engine = Engine(self.cfg, self.wm_, self.resolver, self.bus)
         self.overlay = AnchorOverlay(self, self.cfg, self.wm_, self.resolver)
 
-        self.dry_run = tk.BooleanVar(value=bool(self.cfg.get("ui.dry_run_default", True)))
-        # reopen in the mode used last time
-        self.mode_var = tk.StringVar(value=MODE_LABELS.get(
-            str(self.cfg.get("play.mode", "design")), MODE_LABELS["design"]))
-        self.engine.state["mode"] = self.current_mode()   # the monitor header shows it
+        self.mode_var = tk.StringVar(value=MODE_LABELS["design"])
         self.apply_layout_on_start = tk.BooleanVar(value=True)
         self.state = dict(self.engine.state)
         self.state["paused"] = False
-        self.pal = theme.palette(self.dry_run.get())
+        self.pal = theme.palette()
         self.panels = []
         self.strip = None
         self._windows_dirty = threading.Event()
         self._ike_result = None
-        self._ike_busy = False
-        self._rebuild_busy = False
-        self._was_running = None
-        self._save_warned = False
 
         self._build()
-        self.engine.set_dry_run(self.dry_run.get())
+        self.engine.set_dry_run(False)
         theme.apply_theme(self, self.pal)
         tip_palette(self, self.pal)
         # fonts and theme metrics settle after the first full update; fit once
         # more then so the launch size is right on every screen and DPI
         self.after_idle(self._fit_to_content)
         self.after_idle(self._refresh_clock_method_label)
-        self._apply_dry_run_visuals()
+        self._apply_visuals()
 
         self.wm_.refresh()
         mode = self.wm_.start_watch(self._on_windows_changed,
@@ -99,7 +146,7 @@ class ConnApp(tk.Tk):
             mode, "windows" if IS_WINDOWS else "no-op off Windows", self.wm_.dpi_mode))
 
         self.hotkey = GlobalHotkey(self.cfg.get("safety.abort_hotkey", "ctrl+alt+x"),
-                                   self._hotkey_abort, log=self._tlog)
+                                   self.abort, log=self.log)
         self.hotkey.start()
         self.bind("<Escape>", lambda _e: self.abort())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -107,18 +154,6 @@ class ConnApp(tk.Tk):
         self.refresh_calibration()
         self.refresh_layouts()
         self.run_preflight()
-        self._sync_run_buttons(force=True)
-        for m in getattr(self.cfg, "migrated", []) or []:
-            self.log("config migrated: " + m)
-        self.cfg.migrated = []          # shown once, not again at every Start
-        if self.cfg.load_error:
-            msg = ("bridge_config.json could not be read, so CONN started with built-in "
-                   "defaults and will NOT save over it (your calibration is safe on "
-                   "disk).\n\n{}\n\nFix the file or restore bridge_config.backup.json, "
-                   "then restart CONN.".format(self.cfg.load_error))
-            self.log("CONFIG NOT LOADED: " + self.cfg.load_error)
-            if not os.environ.get("CONN_NO_DIALOGS"):
-                self.after(300, lambda: messagebox.showwarning("CONN settings", msg))
 
     # ------------------------------------------------------------------
     # construction
@@ -197,10 +232,9 @@ class ConnApp(tk.Tk):
                        command=self.abort),
             "Stop the run immediately. Nothing more is clicked or typed. The global "
             "abort hotkey in Settings does the same from any window.").pack(side="right", padx=2)
-        self.btn_step = tip(ttk.Button(bar, text="Step", width=6, command=self.step),
-                            "Release the current wait. Used when CONN is waiting for you: "
-                            "a human turn, an IKE hand-off, loading an incoming save.")
-        self.btn_step.pack(side="right", padx=2)
+        tip(ttk.Button(bar, text="Step", width=6, command=self.step),
+            "Release the current wait. Used when CONN is waiting for you: a human "
+            "turn, an IKE hand-off, loading an incoming save.").pack(side="right", padx=2)
         self.btn_pause = tip(ttk.Button(bar, text="Pause", width=8, command=self.toggle_pause),
                              "Hold the run between steps without ending it. Press again to resume.")
         self.btn_pause.pack(side="right", padx=2)
@@ -214,6 +248,15 @@ class ConnApp(tk.Tk):
             "Move and size every tracked window to the profile selected on the Layout "
             "tab. Windows that are not open are reported as missing.").pack(side="right", padx=2)
 
+        try:
+            import tkinter.font as _tkf
+            _line = _tkf.nametofont("TkDefaultFont").metrics("linespace")
+        except Exception:
+            _line = 16
+        self._head_icon = _header_icon(self, _line)
+        if self._head_icon is not None:
+            ttk.Label(bar, image=self._head_icon, style="Head.TLabel").pack(
+                side="left", padx=(2, 6))
         ttk.Label(bar, text="CONN", style="Head.TLabel",
                   font=("Segoe UI", 16, "bold")).pack(side="left", padx=(2, 12))
         ttk.Label(bar, text="Mode").pack(side="left")
@@ -227,12 +270,6 @@ class ConnApp(tk.Tk):
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.on_mode_change())
 
-        self.dry_chk = tip(ttk.Checkbutton(
-            bar, text=DRY_ON_TEXT, variable=self.dry_run, style="Dry.TCheckbutton",
-            command=self.on_dry_run_toggle),
-            "Dry run logs every click and keystroke CONN would make without sending "
-            "any of them. Turn it off for a live run.")
-        self.dry_chk.pack(side="left", padx=12)
 
     # -- Mission --------------------------------------------------------
     def _tab_mission(self):
@@ -242,15 +279,14 @@ class ConnApp(tk.Tk):
         top = ttk.Labelframe(f, text="Scenario request")
         top.pack(fill="both", expand=True, padx=10, pady=8)
         self.prompt = tip(tk.Text(top, height=10, wrap="word", font=("Consolas", 10)),
-                          "The request sent to LLM each cycle, after the retrieved CMO "
+                          "The request sent to the LLM each cycle, after the retrieved CMO "
                           "context. For a playtest, describe the side, the clicks planned "
                           "and what to verify.")
         self.prompt.pack(fill="both", expand=True, padx=8, pady=8)
-        # the request typed last time comes back; it used to reset on launch
-        self.prompt.insert("1.0", str(self.cfg.get("ui.last_prompt", "") or
-                                      "Design a balanced Strait of Hormuz surface action "
-                                      "scenario: Blue escort group against Red missile boat "
-                                      "swarm, one decisive engagement, two hour window."))
+        self.prompt.insert("1.0",
+                           "Design a balanced Strait of Hormuz surface action scenario: "
+                           "Blue escort group against Red missile boat swarm, one decisive "
+                           "engagement, two hour window.")
         row = ttk.Frame(top, style="TFrame")
         row.pack(fill="x", padx=8, pady=(0, 8))
         tip(ttk.Checkbutton(row, text="Apply the layout profile when the run starts",
@@ -266,13 +302,11 @@ class ConnApp(tk.Tk):
             "model gets it only when it asks with BRIDGE_ATTACH: AALOG. It can also ask for "
             "MAPSHOT, EXCEPTIONLOG and LUAHISTORY.").pack(side="left", padx=(18, 0))
         ttk.Label(row, text="Opening stage").pack(side="left", padx=(18, 4))
-        stages = ["DESIGN (build new)", "AUDIT (review loaded scenario)",
-                  "PLAYTEST (play the loaded scenario)"]
-        last = str(self.cfg.get("ui.last_stage", "") or "")
-        self.start_stage = tk.StringVar(value=next((v for v in stages if v.startswith(last)),
-                                                   stages[0]) if last else stages[0])
-        tip(ttk.Combobox(row, textvariable=self.start_stage, width=34, state="readonly",
-                         values=stages),
+        self.start_stage = tk.StringVar(value="DESIGN")
+        tip(ttk.Combobox(row, textvariable=self.start_stage, width=22, state="readonly",
+                         values=["DESIGN (build new)",
+                                 "AUDIT (review loaded scenario)",
+                                 "PLAYTEST (play the loaded scenario)"]),
             "DESIGN builds a new scenario from the request.\n"
             "AUDIT inspects the loaded scenario first, then evaluates it.\n"
             "PLAYTEST plays the loaded scenario as the side you name; it never builds.").pack(side="left")
@@ -479,11 +513,11 @@ class ConnApp(tk.Tk):
         ttk.Label(f, text=info, style="Muted.TLabel", wraplength=1050).pack(
             anchor="w", padx=12, pady=(8, 4))
 
-        cols = ("window", "mode", "offset", "point", "status")
-        self.cal_tree = ttk.Treeview(f, columns=cols, show="tree headings", height=16)
+        cols = ("what", "window", "mode", "offset", "point", "status")
+        self.cal_tree = ttk.Treeview(f, columns=cols, show="tree headings", height=13)
         self.cal_tree.heading("#0", text="anchor")
-        self.cal_tree.column("#0", width=200, anchor="w")
-        for c, w in zip(cols, (110, 60, 140, 140, 110)):
+        self.cal_tree.column("#0", width=190, anchor="w")
+        for c, w in zip(cols, (380, 80, 50, 130, 100, 100)):
             self.cal_tree.heading(c, text=c)
             self.cal_tree.column(c, width=w, anchor="w")
         tip(self.cal_tree,
@@ -537,18 +571,12 @@ class ConnApp(tk.Tk):
         left = ttk.Frame(f, style="TFrame")
         left.pack(side="left", fill="both", expand=True, padx=10, pady=8)
         ttk.Label(left, text="Profiles", style="Head.TLabel").pack(anchor="w")
-        # exportselection=False: selecting text anywhere else in CONN used to
-        # clear this selection, and Start then applied the built-in profile
-        self.layout_list = tip(tk.Listbox(left, height=12, font=("Consolas", 10),
-                                          exportselection=False),
-                               "Saved window arrangements. Click one to make it the active "
-                               "profile for the current mode (marked *); Start applies it. "
-                               "Each stores every tracked window as a fraction of the "
-                               "desktop. A name ending in @number is tied to one monitor "
+        self.layout_list = tip(tk.Listbox(left, height=12, font=("Consolas", 10)),
+                               "Saved window arrangements. Each stores every tracked "
+                               "window as a fraction of the desktop, so it restores on any "
+                               "resolution. A name ending in @number is tied to one monitor "
                                "layout.")
         self.layout_list.pack(fill="both", expand=True, pady=4)
-        self.layout_list.bind("<<ListboxSelect>>", lambda _e: self._on_layout_pick())
-        self._layout_keys = []
         btns = ttk.Frame(left, style="TFrame")
         btns.pack(fill="x")
         tip(ttk.Button(btns, text="Apply", style="Accent.TButton",
@@ -618,20 +646,8 @@ class ConnApp(tk.Tk):
         self.pf_holder = ttk.Frame(canvas, style="TFrame")
         self.pf_holder.bind("<Configure>",
                             lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        pf_win = canvas.create_window((0, 0), window=self.pf_holder, anchor="nw")
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(pf_win, width=e.width))
+        canvas.create_window((0, 0), window=self.pf_holder, anchor="nw")
         canvas.configure(yscrollcommand=sb.set)
-
-        def _pf_wheel(e):
-            if e.delta:
-                canvas.yview_scroll(int(-e.delta / 120), "units")
-            elif e.num in (4, 5):
-                canvas.yview_scroll(-1 if e.num == 4 else 1, "units")
-        self._pf_wheel = _pf_wheel
-        for w in (canvas, self.pf_holder):
-            w.bind("<MouseWheel>", _pf_wheel)
-            w.bind("<Button-4>", _pf_wheel)
-            w.bind("<Button-5>", _pf_wheel)
         canvas.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=6)
         sb.pack(side="right", fill="y", pady=6)
         self.pf_canvas = canvas
@@ -681,16 +697,13 @@ class ConnApp(tk.Tk):
                          ("ike.save_exchange_folder", "PBEM exchange"),
                          ("ike.ike_conversion_lua_path", "IKE conversion Lua"),
                          ("cmo.logs_folder", "CMO Logs folder (blank = auto-detect)")]),
-            ("LLM chat", [("bridge.llm_title_must_contain",
-                              "LLM tab must contain (blank = any)")]),
-            ("Timing", [("timing.llm_min_wait_seconds", "First look at the reply after (s)"),
-                        ("timing.llm_reply_poll_seconds", "Check the reply every (s)"),
-                        ("timing.llm_output_wait_seconds", "Longest wait for a reply (s)"),
-                        ("timing.llm_max_reprints", "Reprint requests before stopping"),
+            ("Timing", [("timing.llm_output_wait_seconds", "LLM wait (s)"),
+                        ("timing.llm_copy_retry_attempts", "Copy retries"),
                         ("bridge.copy_method", "Copy method (button or select_all)"),
                         ("bridge.copy_clipboard_settle_seconds", "Clipboard settle (s)"),
                         ("timing.llm_scroll_page_downs", "Page Downs before copy"),
                         ("timing.llm_scroll_pause_seconds", "Pause per Page Down (s)"),
+                        ("timing.llm_scroll_bottom_settle_seconds", "Pause after scroll-to-bottom (s)"),
                         ("timing.cmo_output_wait_seconds", "CMO wait (s)"),
                         ("timing.cmo_output_poll_seconds", "Result pane poll (s)"),
                         ("timing.cmo_output_timeout_seconds", "Result pane timeout (s)"),
@@ -699,16 +712,27 @@ class ConnApp(tk.Tk):
                         ("bridge.max_repeat_signature", "Stop after N identical faults"),
                         ("bridge.max_cycles", "Cycle budget"),
                         ("bridge.default_test_seconds", "Test window sim (s)"),
-                        ("bridge.default_test_compression", "Test compression"),
+                        ("bridge.manual_compression", "Your time compression (x)"),
                         ("io.paste_max_chars", "Paste limit (chars)"),
                         ("io.attach_method", "Oversize route (ctrl_u, anchors, chunks)"),
                         ("timing.upload_wait_base_seconds", "Upload wait base (s)"),
                         ("timing.file_dialog_wait_seconds", "File dialog wait (s)")]),
+            ("Library and retrieval", [
+                ("bridge.max_query_rounds", "Query-only replies per cycle"),
+                ("bridge.query_page_size", "DB rows per query page"),
+                ("bridge.rag_stall_after", "Refine retrieval after N failing cycles"),
+                ("bridge.rag_broaden_after", "Broaden retrieval after N failing cycles"),
+                ("bridge.rag_wide_after", "Widest retrieval after N failing cycles"),
+                ("bridge.rag_resend_after_cycles", "Resend a document after N cycles"),
+                ("bridge.rag_api_resend_after_cycles", "Resend an API reference after N cycles"),
+                ("bridge.rag_max_chars", "Retrieved context budget (chars)")]),
+            ("Windows", [("windows.llm.title_regex", "LLM window title (regex, blank = largest browser window)"),
+                         ("windows.llm.exe_regex", "LLM window program (regex)")]),
             ("Safety", [("safety.abort_hotkey", "Global abort hotkey")]),
         ]
         help_for = {
             "io.in_folder": "Where CONN writes prompt_*.txt for the file-exchange route. "
-                            "LLM is pointed here with Ctrl+U.",
+                            "The LLM is pointed here with Ctrl+U.",
             "io.out_folder": "Where finished outputs and reports are written.",
             "io.sessions_folder": "One folder per run: transcript, scripts, events, report.",
             "io.snapshots_folder": "Pre-IKE copies of the master scenario, versioned.",
@@ -718,22 +742,10 @@ class ConnApp(tk.Tk):
             "cmo.logs_folder": "Where CMO writes AALog.txt, ExceptionLog_*.txt and "
                                "LuaHistory_*.txt. Leave blank to try the Steam install first, "
                                "then the Matrix Games install. Set it if CMO lives elsewhere.",
-            "bridge.llm_title_must_contain": "Part of the LLM chat's title, for example "
-                                                "'Hormuz playtest'. CONN checks the tab under "
-                                                "the input box before every paste and stops if "
-                                                "it does not match, so prompts never land in "
-                                                "another chat. Blank = no check.",
-            "timing.llm_min_wait_seconds": "CONN waits this long after sending, then starts "
-                                              "checking whether the reply is finished.",
-            "timing.llm_reply_poll_seconds": "How often CONN re-copies the reply while "
-                                                "waiting for it to finish.",
-            "timing.llm_output_wait_seconds": "The most CONN waits for one reply. It moves on "
-                                                 "as soon as the reply is complete (valid Lua "
-                                                 "with the NEXT_RECOMMENDED_STATE line). If "
-                                                 "nothing can be copied by then, the run stops.",
-            "timing.llm_max_reprints": "How many times CONN asks LLM to reprint a "
-                                          "broken code block before it stops the run. An "
-                                          "empty copy never triggers a reprint.",
+            "timing.llm_output_wait_seconds": "How long to wait for the LLM to finish a reply "
+                                                 "before copying it.",
+            "timing.llm_copy_retry_attempts": "How many times to retry the copy if the "
+                                                 "clipboard comes back empty or unchanged.",
             "bridge.copy_method": "button: click the code block's copy button. "
                                   "select_all: select the page and copy.",
             "bridge.copy_clipboard_settle_seconds": "Pause after copying before reading the "
@@ -741,6 +753,9 @@ class ConnApp(tk.Tk):
             "timing.llm_scroll_page_downs": "Page Downs sent to reach the end of a long "
                                                "reply before copying.",
             "timing.llm_scroll_pause_seconds": "Pause between those Page Downs.",
+            "timing.llm_scroll_bottom_settle_seconds": "Pause after clicking the chat page's "
+                                                       "scroll-to-bottom button (anchor "
+                                                       "llm_scroll_bottom), before the copy.",
             "timing.cmo_output_wait_seconds": "How long to let a script run in CMO before "
                                               "reading the result pane.",
             "timing.cmo_output_poll_seconds": "How often to re-read the result pane while "
@@ -756,11 +771,11 @@ class ConnApp(tk.Tk):
             "bridge.max_cycles": "Hard limit on cycles per run.",
             "bridge.default_test_seconds": "Simulated seconds for a test window when the "
                                            "model does not say.",
-            "bridge.default_test_compression": "Compression for a test window only when "
-                                               "CONN owns compression. Ignored while the "
-                                               "operator sets it by hand.",
+            "bridge.manual_compression": "The time compression you set by hand in CMO. "
+                                         "CONN never changes it; it only divides the "
+                                         "test window by it to know how long to wait.",
             "io.paste_max_chars": "Prompts longer than this go by file instead of paste.",
-            "io.attach_method": "How an oversize prompt reaches LLM: ctrl_u opens the "
+            "io.attach_method": "How an oversize prompt reaches the LLM: ctrl_u opens the "
                                 "upload dialog; anchors clicks the attach button; chunks "
                                 "pastes in pieces.",
             "timing.upload_wait_base_seconds": "Base wait for a file upload to register.",
@@ -768,13 +783,36 @@ class ConnApp(tk.Tk):
                                                "the path.",
             "safety.abort_hotkey": "Global key combination that aborts the run from any "
                                    "window.",
+            "bridge.max_query_rounds": "How many replies in a row may hold only BRIDGE_QUERY "
+                                       "lines. Each is answered from the local library with "
+                                       "no CMO run.",
+            "bridge.query_page_size": "Rows per page for a DB query. The LLM asks for the "
+                                      "next page with page=2. Loadout inventories are "
+                                      "never paged or truncated.",
+            "bridge.rag_stall_after": "After this many failing cycles in a row the retrieval "
+                                      "focuses on the failing symbols and drops what the "
+                                      "streak already received.",
+            "bridge.rag_broaden_after": "After this many, retrieval adds the failing symbols' "
+                                        "family, alternative recipes and known-false lessons.",
+            "bridge.rag_wide_after": "After this many, the prompt also lists the call shapes "
+                                     "that already failed and asks for another route.",
+            "bridge.rag_resend_after_cycles": "A recipe, note or lesson already sent is not "
+                                              "sent again for this many cycles.",
+            "bridge.rag_api_resend_after_cycles": "The same for a full API reference block.",
+            "bridge.rag_max_chars": "Size of the automatic grounding block at level 0. It "
+                                    "grows with the retrieval level.",
+            "windows.llm.title_regex": "Part of the LLM chat tab's window title. Leave blank "
+                                       "to use the largest browser window.",
+            "windows.llm.exe_regex": "Program that hosts the LLM chat, e.g. "
+                                     "(msedge|chrome|firefox|brave)\\.exe",
         }
         for title, fields in groups:
             lf = ttk.Labelframe(f, text=title)
             lf.pack(fill="x", padx=10, pady=6)
             for i, (key, label) in enumerate(fields):
                 ttk.Label(lf, text=label).grid(row=i, column=0, sticky="e", padx=6, pady=3)
-                v = tk.StringVar(value=str(self.cfg.get(key, "")))
+                cur = self.cfg.get(key, "")
+                v = tk.StringVar(value="" if cur is None else str(cur))
                 self.setting_vars[key] = v
                 ent = tip(ttk.Entry(lf, textvariable=v, width=70), help_for.get(key, ""))
                 ent.grid(row=i, column=1, sticky="ew", padx=6, pady=3)
@@ -795,20 +833,37 @@ class ConnApp(tk.Tk):
         self.var_guard = tk.BooleanVar(value=bool(self.cfg.get("io.guard_clipboard", True)))
         self.var_confirm = tk.BooleanVar(value=bool(self.cfg.get("safety.confirm_ike_conversion", True)))
         self.var_readonly = tk.BooleanVar(value=bool(self.cfg.get("safety.lock_master_scen_readonly", True)))
-        self.var_dry_default = tk.BooleanVar(value=bool(self.cfg.get("ui.dry_run_default", True)))
         self.var_apiguard = tk.BooleanVar(value=bool(self.cfg.get("safety.api_symbol_guard", True)))
         self.var_echo = tk.BooleanVar(value=bool(self.cfg.get("bridge.echo_input_script", False)))
         self.var_markers = tk.BooleanVar(value=bool(self.cfg.get("bridge.use_run_markers", True)))
-        self.var_tablock = tk.BooleanVar(value=bool(self.cfg.get("bridge.lock_llm_tab", True)))
-        self.var_dlgcheck = tk.BooleanVar(value=bool(self.cfg.get("io.verify_file_dialog", True)))
+        self.var_queries = tk.BooleanVar(value=bool(self.cfg.get("bridge.rag_queries", True)))
+        self.var_agentguard = tk.BooleanVar(value=bool(self.cfg.get("agent_guard.enabled", True)))
+        self.var_subproc = tk.BooleanVar(value=bool(self.cfg.get("safety.block_lua_subprocess", True)))
+        self.var_dedupe = tk.BooleanVar(value=bool(self.cfg.get("bridge.rag_dedupe", True)))
+        self.var_validated = tk.BooleanVar(value=bool(self.cfg.get("bridge.rag_record_validated", True)))
+        self.var_tooltips = tk.BooleanVar(value=bool(self.cfg.get("ui.show_tooltips", False)))
         switches = (
-            ("Check the file dialog opened before attaching", self.var_dlgcheck,
-             "After Ctrl+U CONN waits for the Open dialog before pasting the file path. "
-             "Without it, a missed shortcut pasted the path into the chat and Enter sent "
-             "it to LLM. Untick only if your browser's dialog is never detected."),
-            ("Stop if the LLM tab changes during a run", self.var_tablock,
-             "After the first good reply CONN remembers the chat's title. If a different "
-             "chat is in front before a paste, the run stops instead of pasting there."),
+            ("Show help when hovering over a control", self.var_tooltips,
+             "Off by default. On, a help box opens when the pointer rests on a control."),
+            ("Agent guard (stop when the LLM uses agents or sub-processes on its side)",
+             self.var_agentguard,
+             "After each copy, read the LLM's latest reply on the page and stop the run, "
+             "without running the code, if it shows agents, subagents, subtasks or "
+             "LLM-side code execution. The LLM is told why. Markers are under "
+             "agent_guard in bridge_config.json."),
+            ("Block shell and sub-process calls in Lua (os.execute, io.popen, ...)",
+             self.var_subproc,
+             "Refuse any script that would start a process, delete or rename files, end "
+             "CMO or load native code, in every mode."),
+            ("LLM may query the local library (BRIDGE_QUERY lines)", self.var_queries,
+             "Answer API, wrapper, parameter, enum, recipe, lesson and DB3000 queries "
+             "from the local library. A reply of query lines alone costs no CMO run."),
+            ("Do not resend context the conversation already has", self.var_dedupe,
+             "Skip recipes, notes, lessons and API blocks sent within the resend "
+             "window and list them by title instead."),
+            ("Keep call shapes from clean runs as validated examples", self.var_validated,
+             "Every CMO call in a script that ran with no error is stored and shown "
+             "first in the API reference for that function."),
             ("API symbol guard (block CMO names absent from the local index)", self.var_apiguard,
              "Refuse to inject a script that calls a CMO function not in the local "
              "index. Catches invented function names before they burn a cycle."),
@@ -828,11 +883,11 @@ class ConnApp(tk.Tk):
              "Ask before running the one-way IKE conversion."),
             ("Lock the master .scen read only during conversion", self.var_readonly,
              "Set the master file read-only while IKE runs so it cannot be overwritten."),
-            ("Start in dry run", self.var_dry_default,
-             "Open CONN with dry run on, so nothing is clicked until you switch it off."),
         )
         for text, var, help_text in switches:
-            tip(ttk.Checkbutton(row, text=text, variable=var), help_text).pack(anchor="w")
+            cmd = self._apply_tooltip_switch if var is self.var_tooltips else None
+            tip(ttk.Checkbutton(row, text=text, variable=var, command=cmd),
+                help_text).pack(anchor="w")
         rowb = ttk.Frame(f, style="TFrame")
         rowb.pack(fill="x", padx=12, pady=8)
         tip(ttk.Button(rowb, text="Import environment dump into the API guard",
@@ -843,24 +898,20 @@ class ConnApp(tk.Tk):
                        command=self.save_settings),
             "Write all settings on this tab to bridge_config.json.").pack(side="right")
 
-    # ------------------------------------------------------------------
-    # dry run and theme
-    # ------------------------------------------------------------------
-    def on_dry_run_toggle(self):
-        on = self.dry_run.get()
-        if not on and self.engine.state.get("running"):
-            if not messagebox.askyesno(
-                    "Leave dry run",
-                    "Turning dry run off while a run is active will let CONN click and "
-                    "type on the live screen. Continue?"):
-                self.dry_run.set(True)
-                return
-        self.engine.set_dry_run(on)
-        self._apply_dry_run_visuals()
-        self.log("dry run {}".format("ON, no synthetic input" if on else "OFF, live input"))
+    def _apply_tooltip_switch(self):
+        on = bool(self.var_tooltips.get())
+        _tooltips.set_enabled(on)
+        self.cfg.set("ui.show_tooltips", on)
+        try:
+            self.cfg.save()
+        except Exception:
+            pass
 
-    def _apply_dry_run_visuals(self):
-        self.pal = theme.palette(self.dry_run.get())
+    # ------------------------------------------------------------------
+    # theme
+    # ------------------------------------------------------------------
+    def _apply_visuals(self):
+        self.pal = theme.palette()
         theme.apply_theme(self, self.pal)
         for p in self.panels:
             p.set_palette(self.pal)
@@ -870,9 +921,7 @@ class ConnApp(tk.Tk):
             pass
         if self.strip:
             self.strip.configure(bg=self.pal["bg"])
-        self.title("CONN  -  CMO LLM Bridge" +
-                   ("   [DRY RUN]" if self.dry_run.get() else ""))
-        self.dry_chk.configure(text=DRY_ON_TEXT if self.dry_run.get() else DRY_OFF_TEXT)
+        self.title("CONN  -  CMO LLM Bridge")
 
     # ------------------------------------------------------------------
     # run control
@@ -880,39 +929,18 @@ class ConnApp(tk.Tk):
     def current_mode(self):
         return LABEL_MODES.get(self.mode_var.get(), "design")
 
-    BUILTIN_PROFILES = ("scenario_dev", "play")
-
     def on_mode_change(self):
-        """Switch mode. The layout profile follows the mode only when it is
-        a built-in one; a profile you picked (LLM_SCEN_DEV@...) stays, and
-        each mode remembers the profile last picked for it. Resetting it to
-        scenario_dev here used to move the windows away from the arrangement
-        the anchors were calibrated in."""
         mode = self.current_mode()
         self.cfg.set("play.mode", mode)
-        if not self.engine.state.get("running"):
-            self.engine.state["mode"] = mode
-        remembered = self.cfg.get("layouts.active_by_mode.{}".format(mode))
-        current = self.layouts.active()
-        if remembered and remembered in self.cfg.profiles:
-            self.cfg.set("layouts.active", remembered)
-        elif current in self.BUILTIN_PROFILES or current not in self.cfg.profiles:
-            self.cfg.set("layouts.active", "scenario_dev" if mode == "design" else "play")
-        self._save_cfg()
-        self.refresh_layouts()
         self.run_preflight()
-        self.log("mode: {} (layout profile {})".format(MODE_LABELS[mode], self.layouts.active()))
+        if mode == "design":
+            self.cfg.set("layouts.active", "scenario_dev")
+        else:
+            self.cfg.set("layouts.active", "play")
+        self.log("mode: {}".format(MODE_LABELS[mode]))
 
     def start(self):
-        if self.engine.state.get("running"):
-            self.log("a run is already going")
-            return
-        if self._rebuild_busy or self._ike_busy:
-            messagebox.showinfo("CONN", "Wait for the rebuild or IKE step to finish first: "
-                                        "both use the Lua console.")
-            return
         mode = self.current_mode()
-        self._remember_mission()
         checks = run_preflight(self.cfg, self.wm_, self.resolver, mode)
         self._refresh_clock_method_label()
         s = summarize(checks)
@@ -936,32 +964,6 @@ class ConnApp(tk.Tk):
         self.save_play(quiet=True)
         ok, msg = self.engine.start(mode, params)
         self.log("start: {}".format(msg))
-        if not ok and not os.environ.get("CONN_NO_DIALOGS"):
-            messagebox.showwarning("CONN did not start", msg)
-        self._sync_run_buttons(force=True)
-
-    def _remember_mission(self):
-        """Keep the request, stage and mode for the next launch."""
-        try:
-            self.cfg.set("ui.last_prompt", self.prompt.get("1.0", "end").strip())
-            self.cfg.set("ui.last_stage", self.start_stage.get().split(" ")[0])
-            self.cfg.set("play.mode", self.current_mode())
-        except tk.TclError:
-            pass
-
-    def _sync_run_buttons(self, force=False):
-        """Start is off while a run is going; Pause and Step only work
-        during one."""
-        running = bool(self.engine.state.get("running"))
-        if not force and running == self._was_running:
-            return
-        self._was_running = running
-        try:
-            self.btn_start.state(["disabled"] if running else ["!disabled"])
-            self.btn_pause.state(["!disabled"] if running else ["disabled"])
-            self.btn_step.state(["!disabled"] if running else ["disabled"])
-        except tk.TclError:
-            pass
 
     def toggle_pause(self):
         if not self.engine.state.get("running"):
@@ -983,43 +985,6 @@ class ConnApp(tk.Tk):
             self.engine.abort()
             self.log("abort requested")
 
-    def _hotkey_abort(self):
-        """Runs on the hotkey thread: no widget calls here."""
-        if self.engine.state.get("running"):
-            self.engine.abort()
-            self.bus.put({"kind": "log", "text": "abort requested (hotkey)"})
-
-    def _tlog(self, text, level="info"):
-        """Log from any thread: queued, then written by the Tk pump."""
-        self.bus.put({"kind": "log", "text": str(text), "level": level})
-
-    def _save_cfg(self):
-        """Save the config; a refused save (the file could not be read at
-        start) is reported once instead of raising inside a Tk callback."""
-        try:
-            self.cfg.save()
-            return True
-        except Exception as ex:
-            self.log("settings NOT saved: {}".format(ex))
-            if not self._save_warned and not os.environ.get("CONN_NO_DIALOGS"):
-                self._save_warned = True
-                messagebox.showwarning("CONN settings not saved", str(ex))
-            return False
-
-    def open_session_folder(self):
-        sess = self.engine.session
-        folder = Path(str(sess.dir)) if sess else self.cfg.folder("sessions_folder")
-        if not folder or not Path(folder).exists():
-            messagebox.showinfo("Session", "No session folder yet. Start a run first.")
-            return
-        try:
-            if IS_WINDOWS:
-                os.startfile(str(folder))       # noqa: only on Windows
-            else:
-                self.log("session folder: {}".format(folder))
-        except Exception as ex:
-            self.log("could not open {}: {}".format(folder, ex))
-
     # ------------------------------------------------------------------
     # IKE
     # ------------------------------------------------------------------
@@ -1031,7 +996,6 @@ class ConnApp(tk.Tk):
             self.master_scen.set(p)
 
     def _ike_log(self, text):
-        """Tk thread only. Worker threads queue 'ike' events instead."""
         self.ike_steps.configure(state="normal")
         self.ike_steps.insert("end", "{}  {}\n".format(stamp(), text))
         self.ike_steps.see("end")
@@ -1041,10 +1005,6 @@ class ConnApp(tk.Tk):
         master = self.master_scen.get().strip()
         if not master:
             messagebox.showinfo("IKE", "Select the master .scen first.")
-            return
-        if self.engine.state.get("running") or self._rebuild_busy or self._ike_busy:
-            messagebox.showinfo("IKE", "Stop the run (or wait for the rebuild) first: IKE "
-                                       "conversion uses the same Lua console.")
             return
         out = str(Path(master).with_name(Path(master).stem + "_PBEM.scen"))
         if self.cfg.get("safety.confirm_ike_conversion", True):
@@ -1058,20 +1018,13 @@ class ConnApp(tk.Tk):
         self._ike_log("starting finalization for {}".format(master))
 
         def work():
-            self._ike_busy = True
-            try:
-                result, err = self.engine.finalize_ike(master, on_step=self._ike_step)
-                self._ike_result = result
-                if err:
-                    self.bus.put({"kind": "ike", "text": "ERROR: {}".format(err)})
-                else:
-                    self.bus.put({"kind": "ike", "text": "Answer the IKE popups in CMO, then "
-                                  "use SAVE AS to write the converted scenario, then press "
-                                  "Verify."})
-            except (Aborted, Halted, Exception) as ex:
-                self.bus.put({"kind": "ike", "text": "stopped: {}".format(ex)})
-            finally:
-                self._ike_busy = False
+            result, err = self.engine.finalize_ike(master, on_step=self._ike_step)
+            self._ike_result = result
+            if err:
+                self._ike_log("ERROR: {}".format(err))
+            else:
+                self._ike_log("Answer the IKE popups in CMO, then use SAVE AS to write "
+                              "the converted scenario, then press Verify.")
 
         threading.Thread(target=work, name="conn-ike", daemon=True).start()
 
@@ -1098,18 +1051,22 @@ class ConnApp(tk.Tk):
         sel = tree.selection()
         keep = sel[0] if sel else None
         tree.delete(*tree.get_children())
-        for name in sorted(self.cfg.anchors.keys()):
+        from .config import ANCHOR_ORDER
+        what = dict(ANCHOR_ORDER)
+        names = [n for n, _d in ANCHOR_ORDER if n in self.cfg.anchors]
+        names += sorted(n for n in self.cfg.anchors if n not in what)
+        for i, name in enumerate(names, 1):
             a = self.cfg.anchors.get(name)
             pt = self.resolver.resolve(name)
             if a:
                 offset = ("{},{} from {}".format(a.get("dx"), a.get("dy"), a.get("corner"))
                           if a.get("mode") == "px"
                           else "{}, {}".format(a.get("dx"), a.get("dy")))
-                vals = (a.get("window", "screen"), a.get("mode", "frac"), offset,
-                        "{}, {}".format(*pt) if pt else "-", self.resolver.status(name))
+                vals = (what.get(name, ""), a.get("window", "screen"), a.get("mode", "frac"),
+                        offset, "{}, {}".format(*pt) if pt else "-", self.resolver.status(name))
             else:
-                vals = ("-", "-", "-", "-", "unset")
-            tree.insert("", "end", iid=name, text=name, values=vals)
+                vals = (what.get(name, ""), "-", "-", "-", "-", "unset")
+            tree.insert("", "end", iid=name, text="{:>2}  {}".format(i, name), values=vals)
         if keep and keep in self.cfg.anchors:
             tree.selection_set(keep)
         if self.overlay.visible:
@@ -1135,7 +1092,7 @@ class ConnApp(tk.Tk):
             return
         self.wm_.refresh()
         a = self.resolver.set_from_point(name, pt[0], pt[1])
-        self._save_cfg()
+        self.cfg.save()
         self.log("{} -> {} {} ({}, {})".format(name, a["window"], a["mode"],
                                                a["dx"], a["dy"]))
         self.refresh_calibration()
@@ -1149,9 +1106,6 @@ class ConnApp(tk.Tk):
         pt = self.resolver.resolve(name)
         if not pt:
             messagebox.showinfo("Calibration", "That anchor does not resolve right now.")
-            return
-        if self.dry_run.get():
-            self.log("DRY RUN: would click {} at {},{}".format(name, pt[0], pt[1]))
             return
         if messagebox.askyesno("Test click",
                                "Click {} at {}, {} now?".format(name, pt[0], pt[1])):
@@ -1172,7 +1126,7 @@ class ConnApp(tk.Tk):
 
         def do():
             self.resolver.rebind(name, var.get())
-            self._save_cfg()
+            self.cfg.save()
             self.refresh_calibration()
             win.destroy()
 
@@ -1183,7 +1137,7 @@ class ConnApp(tk.Tk):
         name = self.selected_anchor()
         if name:
             self.cfg.anchors[name] = None
-            self._save_cfg()
+            self.cfg.save()
             self.refresh_calibration()
 
     def toggle_overlay(self):
@@ -1191,16 +1145,7 @@ class ConnApp(tk.Tk):
         self.log("overlay {}".format("shown" if visible else "hidden"))
 
     def import_legacy(self):
-        # read the coordinates from disk: the legacy calibration window may
-        # have written new ones since CONN loaded the file
-        coords = {}
-        try:
-            import json as _json
-            disk = _json.loads(Path(self.cfg.path).read_text(encoding="utf-8-sig"))
-            coords = disk.get("coordinates") or {}
-        except Exception:
-            coords = {}
-        coords = coords or self.cfg.data.get("coordinates", {})
+        coords = self.cfg.data.get("coordinates", {})
         if not coords:
             messagebox.showinfo("Calibration", "No legacy coordinates block found.")
             return
@@ -1215,61 +1160,39 @@ class ConnApp(tk.Tk):
         anchors, notes = migrate_absolute(coords, rects, self.wm_.virtual_screen())
         for k, v in anchors.items():
             self.cfg.anchors[k] = v
-        self._save_cfg()
+        self.cfg.save()
         self.refresh_calibration()
         for n in notes:
             self.log("migrate " + n)
 
     def write_absolute(self):
         n = anchors_to_absolute(self.cfg, self.resolver)
-        self._save_cfg()
+        self.cfg.save()
         self.log("wrote {} absolute coordinates for the legacy bridge".format(n))
 
     # ------------------------------------------------------------------
     # layouts and windows
     # ------------------------------------------------------------------
     def refresh_layouts(self):
-        active = self.layouts.active()
         self.layout_list.delete(0, "end")
-        self._layout_keys = []
-        for i, name in enumerate(self.layouts.profile_names()):
-            prof = self.layouts.get(name) or {}
-            self.layout_list.insert("end", "{} {}   [{}]".format(
-                "*" if name == active else " ", name, str(prof.get("label", ""))[:40]))
-            self._layout_keys.append(name)
-            if name == active:
-                self.layout_list.selection_clear(0, "end")
-                self.layout_list.selection_set(i)
-                self.layout_list.see(i)
+        for name in self.layouts.profile_names():
+            prof = self.layouts.get(name)
+            self.layout_list.insert("end", "{}   [{}]".format(
+                name, prof.get("label", "")[:40]))
         self.refresh_windows()
 
     def selected_profile(self):
-        # names are kept in a list; parsing the row text broke on names
-        # with spaces ("Scenario Dev 2@12345" became "Scenario")
         sel = self.layout_list.curselection()
-        if sel and sel[0] < len(self._layout_keys):
-            return self._layout_keys[sel[0]]
+        if sel:
+            return self.layout_list.get(sel[0]).split(" ")[0]
         return self.layouts.active()
-
-    def _on_layout_pick(self):
-        name = self.selected_profile()
-        if not name or name == self.layouts.active():
-            return
-        self.cfg.set("layouts.active", name)
-        self.cfg.set("layouts.active_by_mode.{}".format(self.current_mode()), name)
-        self._save_cfg()
-        self.log("active layout profile for {}: {}".format(
-            MODE_LABELS.get(self.current_mode(), ""), name))
-        self.refresh_layouts()
 
     def apply_layout(self, name=None):
         name = name or self.selected_profile()
         ok, msg = self.layouts.apply(name, conn_setter=self._place_self)
         self.log("layout: " + msg)
-        if ok:
-            self.cfg.set("layouts.active_by_mode.{}".format(self.current_mode()), name)
-        self._save_cfg()
-        self.refresh_layouts()
+        self.cfg.save()
+        self.refresh_windows()
         return ok
 
     def _place_self(self, rect, topmost=True):
@@ -1367,18 +1290,13 @@ class ConnApp(tk.Tk):
         for child in self.pf_holder.winfo_children():
             child.destroy()
         colors = {"ok": self.pal["ok"], "warn": self.pal["warn"], "fail": self.pal["fail"]}
-        self.pf_holder.grid_columnconfigure(0, weight=1)
         for i, c in enumerate(checks):
             row = ttk.Frame(self.pf_holder, style="TFrame")
             row.grid(row=i, column=0, sticky="ew", pady=1)
             dot = tk.Label(row, text="  ", bg=colors[c.state], width=2)
-            dot._conn_fixed_color = True      # the theme must not repaint status dots
             dot.pack(side="left", padx=(4, 8))
-            ttk.Label(row, text=c.label, width=40).pack(side="left")
-            tip(ttk.Label(row, text=c.detail[:110], style="Muted.TLabel"),
-                c.detail or c.label).pack(side="left", padx=6)
-            for w in (row, dot):
-                w.bind("<MouseWheel>", self._pf_wheel)
+            ttk.Label(row, text=c.label, width=32).pack(side="left")
+            ttk.Label(row, text=c.detail[:80], style="Muted.TLabel").pack(side="left", padx=6)
             if c.fix and c.state != "ok":
                 tip(ttk.Button(row, text=c.fix_label, width=8,
                                command=lambda cc=c: self._do_fix(cc)),
@@ -1405,54 +1323,19 @@ class ConnApp(tk.Tk):
         if p:
             self.master_lua.set(p)
             self.cfg.set("build.master_lua", p)
-            self._save_cfg()
-
-    REBUILD_KEEP = re.compile(r"created=|failed=|built=|SAVED|embedded|DONE|ERROR|[Ee]rror|"
-                              r"FAIL|not set|REALISM\|.*\|false|CLOCK")
+            self.cfg.save()
 
     def rebuild_in_cmo(self):
         path = self.master_lua.get().strip()
         if not path:
             self.log("rebuild: pick the master .lua first")
             return
-        if self.engine.state.get("running"):
-            messagebox.showinfo("Rebuild", "Stop the run first: the rebuild uses the same "
-                                           "Lua console and would mix into the run's output.")
-            return
-        if self._rebuild_busy or self._ike_busy:
-            self.log("rebuild: already busy, wait for it to finish")
-            return
         self.cfg.set("build.master_lua", path)
-        self._save_cfg()
+        self.cfg.save()
         lua = "ScenEdit_RunScript('{}', true)".format(path.replace("\\", "/").replace("'", "\\'"))
         self.log("rebuild: injecting " + lua)
-        timeout = int(num(self.cfg.get("timing.rebuild_timeout_seconds", 240), 240))
-
-        def work():
-            self._rebuild_busy = True
-            try:
-                if not self.engine.run_lua_in_cmo(lua, label="rebuild"):
-                    self.bus.put({"kind": "log", "text": "rebuild: the script was not injected"})
-                    return
-                if self.engine.dry_run:
-                    return
-                out = self.engine.read_cmo_output(timeout=timeout) or ""
-                keep = [l.strip() for l in out.splitlines() if self.REBUILD_KEEP.search(l)]
-                if not keep:
-                    keep = [l.strip() for l in out.splitlines() if l.strip()][-6:]
-                for line in keep[:25]:
-                    self.bus.put({"kind": "log", "text": "rebuild: " + line[:200]})
-                self.bus.put({"kind": "log", "text": "rebuild finished; the full output is "
-                              "under Last CMO output on the Monitor tab"})
-            except (Aborted, Halted) as ex:
-                self.bus.put({"kind": "log", "text": "rebuild stopped: {}".format(ex)})
-            except Exception as ex:
-                self.bus.put({"kind": "log", "text": "rebuild failed: {}: {}".format(
-                    type(ex).__name__, ex)})
-            finally:
-                self._rebuild_busy = False
-
-        threading.Thread(target=work, name="conn-rebuild", daemon=True).start()
+        threading.Thread(target=lambda: self.engine.run_lua_in_cmo(lua, label="rebuild"),
+                         daemon=True).start()
 
     def _browse_folder(self, var):
         d = filedialog.askdirectory(parent=self, title="Choose folder",
@@ -1497,8 +1380,7 @@ class ConnApp(tk.Tk):
             val = var.get().strip()
             if key.endswith(("minutes", "cap", "turn")) or "budget" in key:
                 try:
-                    f = float(val)
-                    val = int(f) if f.is_integer() else f
+                    val = int(val)
                 except ValueError:
                     pass
             self.cfg.set(key, val)
@@ -1509,7 +1391,7 @@ class ConnApp(tk.Tk):
             for fk, widget in boxes.items():
                 self.cfg.set("play.agents.{}.{}".format(side_key, fk),
                              widget.get("1.0", "end").strip())
-        self._save_cfg()
+        self.cfg.save()
         if not quiet:
             self.log("play settings saved")
 
@@ -1523,35 +1405,32 @@ class ConnApp(tk.Tk):
                     val = float(val)
                 except ValueError:
                     pass
-            elif any(k in key for k in ("seconds", "attempts", "chars", "cycles", "reprints",
+            elif key.startswith("windows."):
+                val = val or None
+            elif any(k in key for k in ("seconds", "attempts", "chars", "cycles",
                                         "compression", "page_downs", "failures",
-                                        "signature")):
-                # 2 stays 2, 2.5 stays 2.5; "2.5" as text made int() raise mid-run
+                                        "signature", "rounds", "page_size",
+                                        "_after")):
                 try:
-                    f = float(val)
-                    val = int(f) if f.is_integer() else f
+                    val = int(val)
                 except ValueError:
                     pass
             self.cfg.set(key, val)
         self.cfg.set("safety.api_symbol_guard", bool(self.var_apiguard.get()))
         self.cfg.set("bridge.echo_input_script", bool(self.var_echo.get()))
         self.cfg.set("bridge.use_run_markers", bool(self.var_markers.get()))
-        self.cfg.set("bridge.lock_llm_tab", bool(self.var_tablock.get()))
-        self.cfg.set("io.verify_file_dialog", bool(self.var_dlgcheck.get()))
+        self.cfg.set("bridge.rag_queries", bool(self.var_queries.get()))
+        self.cfg.set("agent_guard.enabled", bool(self.var_agentguard.get()))
+        self.cfg.set("safety.block_lua_subprocess", bool(self.var_subproc.get()))
+        self.cfg.set("bridge.rag_dedupe", bool(self.var_dedupe.get()))
+        self.cfg.set("bridge.rag_record_validated", bool(self.var_validated.get()))
         self.cfg.set("safety.lua_syntax_check", bool(self.var_syntax.get()))
         self.cfg.set("io.guard_clipboard", bool(self.var_guard.get()))
         self.cfg.set("safety.confirm_ike_conversion", bool(self.var_confirm.get()))
         self.cfg.set("safety.lock_master_scen_readonly", bool(self.var_readonly.get()))
-        self.cfg.set("ui.dry_run_default", bool(self.var_dry_default.get()))
         self.cfg.ensure_folders()
-        if self._save_cfg():
-            self.log("settings saved to {}".format(self.cfg.path))
-        # a changed abort hotkey used to need a restart
-        spec = str(self.cfg.get("safety.abort_hotkey", "ctrl+alt+x"))
-        if spec != self.hotkey.spec:
-            self.hotkey.stop()
-            self.hotkey = GlobalHotkey(spec, self._hotkey_abort, log=self._tlog)
-            self.hotkey.start()
+        self.cfg.save()
+        self.log("settings saved to {}".format(self.cfg.path))
         self.run_preflight()
 
     def import_env_dump(self):
@@ -1577,8 +1456,8 @@ class ConnApp(tk.Tk):
             "Read the pasted probe output and add its symbols to the API guard.").pack(pady=8)
 
     def save_config(self):
-        if self._save_cfg():
-            self.log("config saved")
+        self.cfg.save()
+        self.log("config saved")
 
     def export_session(self):
         if not self.engine.session:
@@ -1606,37 +1485,23 @@ class ConnApp(tk.Tk):
             pass
 
     def _pump(self):
-        # one bad event used to stop the pump for good: the monitor froze
-        # and no stop box could appear again
-        try:
-            drained = 0
-            while drained < 200:
-                try:
-                    ev = self.bus.get_nowait()
-                except queue.Empty:
-                    break
-                drained += 1
-                try:
-                    self._handle(ev)
-                except Exception as ex:
-                    try:
-                        self.status.configure(text="event error: {}".format(ex)[:160])
-                    except Exception:
-                        pass
-            self.state.update(self.engine.state)
-            for p in self.panels:
-                if p.winfo_exists():
-                    p.refresh(self.state)
-            self._sync_run_buttons()
-            if self._windows_dirty.is_set():
-                self._windows_dirty.clear()
-                self.refresh_calibration()
-                self.refresh_windows()
-        except Exception:
-            pass
-        finally:
-            if getattr(self, "_pump_id", None) is not None:
-                self._pump_id = self.after(120, self._pump)
+        drained = 0
+        while drained < 200:
+            try:
+                ev = self.bus.get_nowait()
+            except queue.Empty:
+                break
+            drained += 1
+            self._handle(ev)
+        self.state.update(self.engine.state)
+        for p in self.panels:
+            if p.winfo_exists():
+                p.refresh(self.state)
+        if self._windows_dirty.is_set():
+            self._windows_dirty.clear()
+            self.refresh_calibration()
+            self.refresh_windows()
+        self._pump_id = self.after(120, self._pump)
 
     def _handle(self, ev):
         kind = ev.get("kind")
@@ -1662,30 +1527,39 @@ class ConnApp(tk.Tk):
                 if p.winfo_exists():
                     p.set_phase(ev.get("label", ""))
         elif kind == "started":
-            self.log("run started in {} mode{}".format(
-                ev.get("mode"), " (dry run)" if ev.get("dry_run") else ""))
+            self.log("run started in {} mode".format(ev.get("mode")))
         elif kind == "stopped":
             self.state["paused"] = False
             self.btn_pause.configure(text="Pause")
             self.log("run stopped")
-        elif kind == "halted":
-            # the run stopped itself because it could not go on safely;
-            # say so in a box as well as the log, the operator may be away
-            if not os.environ.get("CONN_NO_DIALOGS"):
+        elif kind == "rag":
+            if ev.get("level"):
+                self.log("retrieval level {} (stall-aware)".format(ev["level"]))
+        elif kind == "agent_guard":
+            self.log("AGENT GUARD STOP (cycle {}): the code block was not run".format(ev.get("cycle")))
+            for e in ev.get("evidence", [])[:5]:
+                self.log("  " + str(e))
+            self.log("what the guard read: " + str(ev.get("region_file", "")))
+            if self.cfg.get("agent_guard.message_box", True):
                 try:
-                    self.after(50, lambda t=ev.get("text", ""): messagebox.showwarning(
-                        "CONN stopped the run", t))
+                    messagebox.showwarning(
+                        "CONN: agent use detected",
+                        "The run stopped.\n\nThe LLM's latest reply showed agents, subagents, "
+                        "subtasks or sub-processes on its side:\n\n" +
+                        "\n".join("- " + str(e)[:120] for e in ev.get("evidence", [])[:5]) +
+                        "\n\nThe code block was not run in CMO. The LLM was told why. "
+                        "False alarm? Edit agent_guard.markers in bridge_config.json or switch "
+                        "the guard off on the Settings tab.")
                 except Exception:
                     pass
-        elif kind == "rag":
-            pass
+        elif kind == "rag_query":
+            for q in ev.get("queries", [])[:4]:
+                self.log("library query: " + str(q)[:120])
         elif kind == "rag_learn":
             # the bridge learned something from its own run; show it so the
             # operator can see the knowledge base growing, not just a counter
             for s in ev.get("samples", [])[:3]:
                 self.log("RAG learned: " + str(s))
-        elif kind == "dry_run":
-            pass
 
     def on_close(self):
         try:
@@ -1696,14 +1570,10 @@ class ConnApp(tk.Tk):
                     pass
                 self._pump_id = None
             self.engine.abort()
-            self.hotkey.stop(wait=0.3)
+            self.hotkey.stop()
             self.wm_.stop_watch()
             self.overlay.destroy()
-            self._remember_mission()
-            try:
-                self.cfg.save()
-            except Exception:
-                pass            # a refused save must not keep the window open
+            self.cfg.save()
         finally:
             self.destroy()
 

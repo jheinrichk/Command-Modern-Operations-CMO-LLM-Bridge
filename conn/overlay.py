@@ -83,7 +83,6 @@ class AnchorOverlay:
                 self.top.attributes("-alpha", 0.95)
             except Exception:
                 self.top.attributes("-alpha", 0.35)
-            self.top._conn_fixed_color = True     # theme must never repaint it
             self.canvas = tk.Canvas(self.top, bg="black", highlightthickness=0,
                                     bd=0)
             self.canvas.pack(fill="both", expand=True)

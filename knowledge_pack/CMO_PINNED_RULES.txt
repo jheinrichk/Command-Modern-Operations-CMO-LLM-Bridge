@@ -27,3 +27,8 @@ at least a full session to learn. Read them before writing a line of Lua.
 11. Never trust a name search for a DBID. Check operator country, service,
     hypothetical and deprecated. Nine of nine aircraft were wrong-nation once.
 12. Postures drift during a run. Re-assert the ones that matter periodically.
+13. ScenEdit_MsgBox returns the button name ('Yes', 'No', 'Cancel') on build
+    1900.20, not 6, 7, 2. Accept both, or every answer reads as the decline.
+14. Never let an AI-flown aircraft run dry in the air; CMO stalled at that
+    game time every run. Watch fuel by condition text and all fuel records,
+    not by speed (a recon drone flies 25 kt), and read the RTB back.

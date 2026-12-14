@@ -8,7 +8,6 @@ each other.
 """
 
 import time
-import zlib
 
 from .winmgr import Rect, rect_w, rect_h
 
@@ -46,26 +45,14 @@ class LayoutManager:
         return self.cfg.get("layouts.active", "scenario_dev")
 
     def key_for_topology(self, name):
-        """Profiles saved for a specific topology get a suffixed key.
-
-        crc32, not hash(): Python salts string hashes per process, so the
-        old suffix changed on every launch and a saved variant was never
-        found again. Existing @NNNNN profiles keep their names."""
-        topo = self.wm.topology_key() or ""
-        return "{}@{}".format(name, zlib.crc32(topo.encode("utf-8")) % 100000)
+        """Profiles saved for a specific topology get a suffixed key."""
+        return "{}@{}".format(name, abs(hash(self.wm.topology_key())) % 100000)
 
     def resolve_for_topology(self, name):
-        """Prefer a topology-specific variant when one exists: the stable
-        key first, then any name@... profile saved on this same topology."""
-        if "@" in name and name in self.cfg.profiles:
-            return name
+        """Prefer a topology-specific variant when one exists."""
         specific = self.key_for_topology(name)
         if specific in self.cfg.profiles:
             return specific
-        topo = self.wm.topology_key()
-        for key, prof in self.cfg.profiles.items():
-            if key.split("@")[0] == name and "@" in key and prof.get("topology") == topo:
-                return key
         return name
 
     # -- apply ------------------------------------------------------
@@ -109,17 +96,10 @@ class LayoutManager:
         self.wm.refresh()
         screen = self.wm.virtual_screen()
         wins = {}
-        # z from the real stacking order, bottom = 1. Taking it from the
-        # order of the config keys meant a profile captured with LLM on
-        # top of CMO restored with CMO on top, and llm_input clicks hit CMO.
-        try:
-            top_down = [k for k in self.wm.z_order() if k != "conn"]
-        except Exception:
-            top_down = []
-        order = list(reversed(top_down)) + [k for k in self.cfg.windows.keys()
-                                            if k != "conn" and k not in top_down]
         z = 1
-        for wkey in order:
+        for wkey in self.cfg.windows.keys():
+            if wkey == "conn":
+                continue
             r = self.wm.rect(wkey)
             if r:
                 wins[wkey] = {"rect": rect_to_frac(r, screen), "z": z}
@@ -133,21 +113,13 @@ class LayoutManager:
             "topology": self.wm.topology_key() if topology_specific else "any",
             "windows": wins,
         }
-        self._save()
+        self.cfg.save()
         return key
-
-    def _save(self):
-        try:
-            self.cfg.save()
-            return True
-        except Exception as ex:
-            self.log("layout not saved: {}".format(ex))
-            return False
 
     def delete(self, name):
         if name in self.cfg.profiles:
             del self.cfg.profiles[name]
-            self._save()
+            self.cfg.save()
             return True
         return False
 
@@ -171,5 +143,5 @@ class LayoutManager:
             spec["rect"] = r
         band = [1.0 - f, 0.0, 1.0, 1.0] if side == "right" else [0.0, 0.0, f, 1.0]
         prof.setdefault("windows", {})["conn"] = {"rect": band, "z": 99, "topmost": True}
-        self._save()
+        self.cfg.save()
         return True

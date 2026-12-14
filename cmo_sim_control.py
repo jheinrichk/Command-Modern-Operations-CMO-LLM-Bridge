@@ -15,7 +15,7 @@ Edition install. The bug:
 
     def play(self):
         if not self._lua_call("AGENT_SimPlay()"):
-            self._click("cmo_play", ...)     # unreachable
+            self._click("cmo_play_pause", ...)     # unreachable
 
 AGENT_SimPlay() calls VP_RunSimulation, which is Professional Edition
 only. On Standard it prints "SIMCTL_MISSING:VP_RunSimulation" and does
@@ -25,15 +25,14 @@ session).
 
 WHAT CHANGED
 ------------
-1. PLAY / PAUSE are driven by the CALIBRATED CLICK by default, with the
-   Space keystroke as the alternative (cmo_controls.method selects). Both
-   act on the same toggle button, which is
-   what actually works on this build.
-2. Ctrl+Enter is a TOGGLE, so running state is tracked. Without this a
-   directive line like "START; COMPRESS=15; RUNFOR=600" toggles twice and
-   leaves the sim paused.
-3. TIME COMPRESSION still uses Lua VP_SetTimeCompression, confirmed
-   working on this build.
+1. PLAY / PAUSE is ONE calibrated button (cmo_play_pause), with the
+   Space keystroke as the alternative (cmo_controls.method selects).
+2. The button is a TOGGLE, so running state is tracked. Without this a
+   directive line like "PLAY; RUNFOR=600" could toggle twice and leave the
+   sim paused.
+3. Time compression, scenario reset and reload are not automated (Dec
+   2026). The operator sets compression by hand; the bridge only sizes its
+   waits from bridge.manual_compression.
 4. _lua_call is only used for operations where Lua is trusted, so the
    fallbacks stay reachable.
 5. Window focus is self-contained (ctypes), so keystrokes land in the CMO
@@ -48,9 +47,9 @@ otherwise this module uses its own pyautogui + ctypes implementation.
 
 OPERATOR NOTE
 -------------
-Compression-change notification triggers are disabled in the sim, so the
-scenario keeps running at the set compression regardless of message-log
-entries.
+Set time compression by hand in CMO before a run and enter the same value
+in CONN Settings (Your time compression), so the bridge waits long enough
+for each test window.
 """
 
 import json
@@ -85,9 +84,6 @@ _WINDOWS = _CFG.get("windows", {}) or {}
 
 # Keystroke map. Overridable via a "cmo_controls" block in bridge_config.json.
 KEY_PLAY_PAUSE = tuple(_CTRL.get("play_pause", ["space"]))
-KEY_COMP_UP = _CTRL.get("time_comp_up", "add")
-KEY_COMP_DOWN = _CTRL.get("time_comp_down", "subtract")
-KEY_COMP_NORMAL = _CTRL.get("time_comp_normal", "enter")
 KEY_SAVE = tuple(_CTRL.get("save", ["ctrl", "s"]))
 SIM_CONTROL_METHOD = str(_CTRL.get("method", "click")).lower()
 # The order each method tries. Every method has a fallback, so a missing
@@ -253,9 +249,6 @@ class SimController:
                 VP_ run/pause globals are Professional Edition only.
     """
 
-    # CMO steps through these discrete compression values on +/-.
-    COMP_LADDER = [1, 2, 5, 15, 30, 60, 300, 600, 1800, 3600]
-
     def __init__(self, primitives, prefer_lua=True):
         self.p = primitives
         self.prefer_lua = prefer_lua
@@ -264,7 +257,6 @@ class SimController:
         # must know whether the sim is already running. The bridge starts
         # with the scenario paused.
         self._running = False
-        self._comp_now = 1
 
     # ---------------- low-level helpers ----------------
     def _log(self, msg):
@@ -417,7 +409,7 @@ class SimController:
         if self._running:
             self._log("Sim already running; play() is a no-op (toggle).")
             return True
-        how = self._toggle("cmo_play", "play", "AGENT_SimPlay()")
+        how = self._toggle("cmo_play_pause", "play", "AGENT_SimPlay()")
         if how:
             self._running = True
             self._log("Sim STARTED via {}.".format(how))
@@ -431,7 +423,7 @@ class SimController:
         if not self._running:
             self._log("Sim already paused; pause() is a no-op (toggle).")
             return True
-        how = self._toggle("cmo_pause", "pause", "AGENT_SimPause()")
+        how = self._toggle("cmo_play_pause", "pause", "AGENT_SimPause()")
         if how:
             self._running = False
             self._log("Sim PAUSED via {}.".format(how))
@@ -440,131 +432,17 @@ class SimController:
                   "(method {}).".format(SIM_CONTROL_METHOD))
         return False
 
-    def set_compression(self, mult):
-        """Set time compression.
-
-        FIXED: the previous version called AGENT_SimSetCompression through
-        _lua_call and then logged success because the Lua was INJECTED --
-        not because it worked. The helper's own probe was broken, so the
-        Lua printed SIMCTL_MISSING and did nothing while Python reported
-        "set to x15". Compression silently stayed at 1x and every test
-        window ran ~15x shorter in sim time than intended.
-
-        This version emits a SELF-CONTAINED direct call that does not
-        depend on the AGENT_* helper file at all, and prints a verifiable
-        marker to the CMO console.
-        """
-        try:
-            mult = int(mult)
-        except Exception:
-            mult = 15
-
-        snippet = (
-            "if VP_SetTimeCompression ~= nil then "
-            "local o = pcall(VP_SetTimeCompression, {m}); "
-            "print('BRIDGE_COMPRESSION_SET:' .. tostring(o) .. ':x{m}') "
-            "else print('BRIDGE_COMPRESSION_ABSENT:x{m}') end"
-        ).format(m=mult)
-
-        try:
-            self.p["run_lua"](snippet)
-            self._comp_now = mult
-            # Honest wording: we sent it, the console reports the result.
-            self._log("Compression command sent (x{}). Console prints "
-                      "BRIDGE_COMPRESSION_SET:true on success.".format(mult))
-            return True
-        except Exception as ex:
-            self._log("Compression command failed to send: {}".format(ex))
-
-        # keystroke ladder fallback: normalize to 1:1, then step up
-        if SIM_CONTROL_METHOD == "keystroke":
-            if FOCUS_BEFORE_KEYS:
-                self._focus_cmo()
-            self._key(KEY_COMP_NORMAL)
-            self._sleep(0.15)
-            target = self._nearest_ladder(mult)
-            steps = self.COMP_LADDER.index(target)
-            for _ in range(steps):
-                self._key(KEY_COMP_UP)
-                self._sleep(0.12)
-            self._comp_now = target
-            self._log("Time compression stepped to x{} (keystroke).".format(target))
-            return True
-
-        self._nudge_compression_ui(mult)
-        return True
-
-    def _nearest_ladder(self, mult):
-        best = self.COMP_LADDER[0]
-        for step in self.COMP_LADDER:
-            if step <= mult:
-                best = step
-            else:
-                break
-        return best
-
-    def _nudge_compression_ui(self, mult):
-        steps = 0
-        if mult >= 300:
-            steps = 6
-        elif mult >= 60:
-            steps = 5
-        elif mult >= 30:
-            steps = 4
-        elif mult >= 15:
-            steps = 3
-        elif mult >= 5:
-            steps = 2
-        elif mult >= 2:
-            steps = 1
-        for _ in range(steps):
-            if not self._click("cmo_time_comp_up", "CMO Time-Compression +"):
-                break
-            self._sleep(0.15)
-
-    def run_for(self, seconds, compression=15):
-        """Set compression and start the clock. The BRIDGE times the pause
-        on the wall clock; this build cannot self-halt because
-        VP_RunForTimeAndHalt is Professional Edition only."""
-        self.set_compression(compression)
+    def run_for(self, seconds, compression=None):
+        """Start the clock for a test window. Compression is the operator's,
+        set by hand; the BRIDGE times the pause on the wall clock (this build
+        cannot self-halt: VP_RunForTimeAndHalt is Professional Edition only).
+        The compression argument is accepted for old callers and ignored."""
         started = self.play()
-        # Scenario-scoped message settings can auto-drop compression to 1x
-        # at the first contact after start, and a reloaded save restores
-        # those settings. One re-assert after the clock is running pins the
-        # requested rate again. The console accepts Lua while running.
-        if started:
-            self._sleep(1.0)
-            self.set_compression(compression)
-        return {
-            "mode": "keystroke" if SIM_CONTROL_METHOD == "keystroke" else "lua",
-            "seconds": seconds,
-            "compression": compression,
-            "started": bool(started),
-        }
+        return {"mode": SIM_CONTROL_METHOD, "seconds": seconds, "started": bool(started)}
 
     def scenario_start(self):
         """Start the scenario clock from a stopped state."""
         return self.play()
-
-    def scenario_reset(self, rebuild_title=None):
-        """Reset. For generated sandboxes, rebuild blank via Lua. For a
-        loaded .scen, CommandLua cannot reload from inside the running
-        instance, so this uses the calibrated coordinate if present."""
-        if rebuild_title and self._lua_call(
-                "AGENT_ScenRebuildBlank('{}')".format(rebuild_title.replace("'", " "))):
-            self._running = False
-            return {"mode": "lua_rebuild", "title": rebuild_title}
-        clicked = self._click("cmo_scenario_reset", "CMO Scenario Reset")
-        if clicked:
-            self._running = False
-        return {"mode": "ui_reset", "clicked": clicked}
-
-    def scenario_reload(self):
-        """Reload the saved scenario from disk. UI-only."""
-        ok = self._click("cmo_scenario_reload", "CMO Scenario Reload")
-        if ok:
-            self._running = False
-        return {"mode": "ui_reload", "clicked": ok}
 
     def save_scenario(self):
         """Ctrl+S. Useful before a PBEM save exchange or a checkpoint."""
@@ -583,15 +461,15 @@ class SimController:
         self._log("Sim running-state synced to {}.".format(self._running))
 
 
-# directive parsing: LLM can embed a control line in its output.
-# e.g.  BRIDGE_CONTROL: RESET; COMPRESS=15; RUNFOR=300; PAUSE
+# directive parsing: the LLM can embed a control line in its output.
+# e.g.  BRIDGE_CONTROL: PLAY; RUNFOR=300; PAUSE
 def parse_control_directives(text):
     """Return an ordered list of (op, arg) from a BRIDGE_CONTROL: line."""
     ops = []
     m = re.search(r"BRIDGE_CONTROL\s*:\s*(.+)", text or "", re.IGNORECASE)
     if not m:
         return ops
-    # The contract lists the ops as PLAY|PAUSE|COMPRESS=<n>|..., so models
+    # The contract lists the ops as PLAY|PAUSE|RUNFOR=<n>, so models
     # reasonably use "|" as the separator too. Accept ; , and | alike.
     for tok in re.split(r"[;,|]", m.group(1)):
         tok = tok.strip()

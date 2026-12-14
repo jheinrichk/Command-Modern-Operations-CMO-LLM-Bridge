@@ -8,8 +8,34 @@ never steals focus. One shared window per application keeps it cheap.
 
 import tkinter as tk
 
-_DELAY_MS = 450
+_DELAY_MS = 900
 _WRAP_PX = 380
+# Hover help is off unless switched on in Settings (ui.show_tooltips): with
+# it on, every control pops a box as the pointer crosses it.
+_ENABLED = {"on": False}
+
+
+def set_enabled(on):
+    """Turn hover help on or off for the whole application."""
+    _ENABLED["on"] = bool(on)
+    if not on:
+        for entry in list(_SHARED.values()):
+            try:
+                entry.cancel()
+            except Exception:
+                pass
+
+
+def is_enabled():
+    return _ENABLED["on"]
+
+
+def set_delay(ms):
+    global _DELAY_MS
+    try:
+        _DELAY_MS = max(100, int(ms))
+    except (TypeError, ValueError):
+        pass
 
 
 class _TipWindow:
@@ -37,6 +63,8 @@ class _TipWindow:
 
     def schedule(self, widget, text):
         self.cancel()
+        if not _ENABLED["on"]:
+            return
         self.after_id = self.root.after(_DELAY_MS, lambda: self.show(widget, text))
 
     def cancel(self):

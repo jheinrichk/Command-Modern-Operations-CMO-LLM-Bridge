@@ -15,3 +15,24 @@ Thumbs.db
 
 # Already included in data/CMO_DB515_FINAL_LOOKUP_LIBRARY.zip
 knowledge_pack/db515/cmo_aircraft_loadouts.csv
+
+# Built or kept locally by the catalog scanner (--update-bridge); the shipped
+# tables stay in data/CMO_DB515_FINAL_LOOKUP_LIBRARY.zip
+knowledge_pack/db515/cmo_aircraft_loadout_weapon_totals.csv
+knowledge_pack/db515/cmo_aircraft_loadout_weapons.csv
+knowledge_pack/db515/cmo_aircraft_lookup.csv
+knowledge_pack/db515/cmo_aircraft_loadouts.lua
+knowledge_pack/db515/cmo_platform_lookup_corrected.lua
+knowledge_pack/db515/cmo_target_aircraft_*
+knowledge_pack/db515/cmo_stage4_summary.md
+knowledge_pack/db515/cmo_target_aircraft_loadout_report.md
+knowledge_pack/db515/cmo_enum_*.csv
+knowledge_pack/db515/cmo_db_version.txt
+knowledge_pack/db515/_previous_*/
+
+# Run-time folders and files
+LUA Output txt bc too big/
+conn_startup_error.txt
+agent_guard_*
+C:*
+C__/

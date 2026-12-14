@@ -1,0 +1,1106 @@
+{
+ "subs": [
+  [
+   "R1 DEAD",
+   "R1 DEAD AL DHAFRA",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Al Dhafra F-35A STRIKE #1",
+    "Al Dhafra F-35A STRIKE #2",
+    "Al Dhafra F-35A STRIKE #3",
+    "Al Dhafra F-35A STRIKE #4",
+    "Al Dhafra F-35A STRIKE #5",
+    "Al Dhafra F-35A STRIKE #6"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "Bandar Abbas 9th TFB",
+    "Bavar-373 Bushehr",
+    "Bushehr 6th TFB",
+    "Khordad-15 Bandar Abbas",
+    "Khordad-3 Bn Shiraz",
+    "Najm-802 Radar Bandar Abbas",
+    "Najm-802 Radar Bushehr",
+    "Shiraz 7th TFB"
+   ]
+  ],
+  [
+   "R1 DEAD",
+   "R1 DEAD AL UDEID",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Al Udeid F-16CM SEAD #1",
+    "Al Udeid F-16CM SEAD #2",
+    "Al Udeid F-16CM SEAD #3",
+    "Al Udeid F-16CM SEAD #4",
+    "Al Udeid F-16CM SEAD #5",
+    "Al Udeid F-16CM SEAD #6"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "Bavar-373 Bushehr",
+    "Bushehr 6th TFB",
+    "Najm-802 Radar Bushehr"
+   ]
+  ],
+  [
+   "R1 DEAD",
+   "R1 DEAD CVW-5",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-5 F/A-18E SEAD #1",
+    "CVW-5 F/A-18E SEAD #2",
+    "CVW-5 VFA-147 F-35C STRIKE #1",
+    "CVW-5 VFA-147 F-35C STRIKE #2",
+    "CVW-5 EA-18G AARGM #1",
+    "CVW-5 EA-18G AARGM #2"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "Bandar Abbas 9th TFB",
+    "Khordad-15 Bandar Abbas",
+    "Najm-802 Radar Bandar Abbas"
+   ]
+  ],
+  [
+   "R1 DEAD",
+   "R1 DEAD CVW-7",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-7 F/A-18E SEAD #1",
+    "CVW-7 F/A-18E SEAD #2",
+    "CVW-7 EA-18G AARGM #1",
+    "CVW-7 EA-18G AARGM #2"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "Bandar Abbas 9th TFB",
+    "Khordad-15 Bandar Abbas",
+    "Najm-802 Radar Bandar Abbas"
+   ]
+  ],
+  [
+   "R1 DEAD",
+   "R1 DEAD CVW-9",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-9 F/A-18E SEAD #1",
+    "CVW-9 F/A-18E SEAD #2",
+    "CVW-9 VFA-97 F-35C STRIKE #1",
+    "CVW-9 VFA-97 F-35C STRIKE #2",
+    "CVW-9 EA-18G AARGM #1",
+    "CVW-9 EA-18G AARGM #2"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "AIR_DEFENSE",
+    "IRAN_AIRBASES"
+   ],
+   [
+    "Bandar Abbas 9th TFB",
+    "Khordad-15 Bandar Abbas",
+    "Najm-802 Radar Bandar Abbas"
+   ]
+  ],
+  [
+   "R1 NAVAL STRIKE",
+   "R1 NAVAL CVW-5",
+   "United States",
+   "Strike",
+   "{ type = \"sea\" }",
+   [
+    "CVW-5 F/A-18E ASuW #1",
+    "CVW-5 F/A-18E ASuW #2"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "441 Makran",
+    "76 Jamaran",
+    "78 Deylaman",
+    "C 110-4 Shahid Bagheri",
+    "FS 313-01 Shahid Soleimani"
+   ]
+  ],
+  [
+   "R1 NAVAL STRIKE",
+   "R1 NAVAL CVW-7",
+   "United States",
+   "Strike",
+   "{ type = \"sea\" }",
+   [
+    "CVW-7 F/A-18E ASuW #1",
+    "CVW-7 F/A-18E ASuW #2"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "441 Makran",
+    "76 Jamaran",
+    "78 Deylaman",
+    "C 110-4 Shahid Bagheri",
+    "FS 313-01 Shahid Soleimani"
+   ]
+  ],
+  [
+   "R1 NAVAL STRIKE",
+   "R1 NAVAL CVW-9",
+   "United States",
+   "Strike",
+   "{ type = \"sea\" }",
+   [
+    "CVW-9 F/A-18E ASuW #1",
+    "CVW-9 F/A-18E ASuW #2"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "IRAN_NAVY"
+   ],
+   [
+    "441 Makran",
+    "76 Jamaran",
+    "78 Deylaman",
+    "C 110-4 Shahid Bagheri"
+   ]
+  ],
+  [
+   "R1 COASTAL ASHM",
+   "R1 COASTAL 31ST MEU",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "31st MEU F-35B STRIKE #1",
+    "31st MEU F-35B STRIKE #2",
+    "31st MEU F-35B STRIKE #3",
+    "31st MEU F-35B STRIKE #4"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "Abu Mahdi Bn Jask",
+    "Ghader Bn Bandar Lengeh",
+    "Ghader Bn Qeshm",
+    "Ghader Bn Sirik",
+    "Hormuz-2 Bn Bandar Abbas",
+    "Khalij Fars Bn Bandar Abbas",
+    "Khalij Fars Bn Chabahar",
+    "Khalij Fars Bn Jask",
+    "Zolfaghar Basir Bn Minab"
+   ]
+  ],
+  [
+   "R1 COASTAL ASHM",
+   "R1 COASTAL 11TH MEU",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "11th MEU F-35B STRIKE #1",
+    "11th MEU F-35B STRIKE #2",
+    "11th MEU F-35B STRIKE #3",
+    "11th MEU F-35B STRIKE #4"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "Abu Mahdi Bn Bushehr",
+    "Ghader Bn Bandar Lengeh",
+    "Ghader Bn Qeshm"
+   ]
+  ],
+  [
+   "R1 COASTAL ASHM",
+   "R1 COASTAL 13TH MEU",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "13th MEU F-35B STRIKE #1",
+    "13th MEU F-35B STRIKE #2",
+    "13th MEU F-35B STRIKE #3",
+    "13th MEU F-35B STRIKE #4"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "COASTAL_ASHM"
+   ],
+   [
+    "Abu Mahdi Bn Jask",
+    "Ghader Bn Qeshm",
+    "Ghader Bn Sirik",
+    "Hormuz-2 Bn Bandar Abbas",
+    "Khalij Fars Bn Bandar Abbas",
+    "Khalij Fars Bn Chabahar",
+    "Khalij Fars Bn Jask",
+    "Zolfaghar Basir Bn Minab"
+   ]
+  ],
+  [
+   "R1 DEEP STRIKE",
+   "R1 DEEP STRIKE F-15E",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Muwaffaq Salti F-15E JASSM #1",
+    "Muwaffaq Salti F-15E JASSM #2",
+    "Muwaffaq Salti F-15E JASSM #3",
+    "Muwaffaq Salti F-15E JASSM #4",
+    "Muwaffaq Salti F-15E JASSM #5",
+    "Muwaffaq Salti F-15E JASSM #6",
+    "Muwaffaq Salti F-15E JASSM #7",
+    "Muwaffaq Salti F-15E JASSM #8"
+   ],
+   [
+    "MISSILE_FORCE"
+   ],
+   [
+    "MISSILE_FORCE"
+   ],
+   [
+    "Emad-3 Bn Khorramabad",
+    "Fattah-1 Bn Tabriz",
+    "Kermanshah Missile City",
+    "Kheibar Shekan Bn Kermanshah",
+    "Kheibar Shekan Bn Tabriz",
+    "Khorramabad Missile City",
+    "Missile Storage Kermanshah",
+    "Missile Storage Khorramabad"
+   ]
+  ],
+  [
+   "R1 DEEP STRIKE",
+   "R1 DEEP STRIKE B-2",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Diego Garcia B-2A JASSM #1",
+    "Diego Garcia B-2A JASSM #2"
+   ],
+   [
+    "MISSILE_FORCE"
+   ],
+   [
+    "MISSILE_FORCE"
+   ],
+   null
+  ],
+  [
+   "R3 ENERGY STRIKE",
+   "R3 ENERGY F-15E",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Prince Sultan F-15E GBU-28 #1",
+    "Prince Sultan F-15E GBU-28 #2",
+    "Prince Sultan F-15E GBU-28 #3",
+    "Prince Sultan F-15E GBU-28 #4"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "Abadan Refinery",
+    "Bandar Abbas Power Plant",
+    "Bandar Abbas Refinery",
+    "Isfahan Refinery",
+    "Kharg Island Tanks North",
+    "Kharg Island Tanks South",
+    "Kharg Island Terminal",
+    "South Pars Gas Complex"
+   ]
+  ],
+  [
+   "R3 ENERGY STRIKE",
+   "R3 ENERGY CVW-5",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-5 F/A-18F JSOW #1",
+    "CVW-5 F/A-18F JSOW #2",
+    "CVW-5 F/A-18F JSOW #3",
+    "CVW-5 F/A-18F JSOW #4"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "Bandar Abbas Power Plant",
+    "Bandar Abbas Refinery"
+   ]
+  ],
+  [
+   "R3 ENERGY STRIKE",
+   "R3 ENERGY CVW-7",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-7 F/A-18F JSOW #1",
+    "CVW-7 F/A-18F JSOW #2",
+    "CVW-7 F/A-18F JSOW #3",
+    "CVW-7 F/A-18F JSOW #4"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "Bandar Abbas Power Plant",
+    "Bandar Abbas Refinery"
+   ]
+  ],
+  [
+   "R3 ENERGY STRIKE",
+   "R3 ENERGY CVW-9",
+   "United States",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "CVW-9 F/A-18F JSOW #1",
+    "CVW-9 F/A-18F JSOW #2",
+    "CVW-9 F/A-18F JSOW #3",
+    "CVW-9 F/A-18F JSOW #4"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "Bandar Abbas Power Plant",
+    "Bandar Abbas Refinery"
+   ]
+  ],
+  [
+   "R1 IAF STRIKE",
+   "R1 IAF F-35I",
+   "Israel",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Nevatim F-35I STRIKE #1",
+    "Nevatim F-35I STRIKE #2",
+    "Nevatim F-35I STRIKE #3",
+    "Nevatim F-35I STRIKE #4"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE",
+    "IRGC_C2"
+   ],
+   [
+    "Emad-3 Bn Khorramabad",
+    "Fattah-1 Bn Tabriz",
+    "Kermanshah Missile City",
+    "Kheibar Shekan Bn Kermanshah",
+    "Kheibar Shekan Bn Tabriz",
+    "Khordad-15 Ahvaz",
+    "Khordad-15 Kermanshah",
+    "Khordad-3 Bn Tabriz",
+    "Khorramabad Missile City",
+    "Missile Storage Kermanshah",
+    "Missile Storage Khorramabad"
+   ]
+  ],
+  [
+   "R1 IAF STRIKE",
+   "R1 IAF F-15I SDB",
+   "Israel",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Hatzerim F-15I SDB #1",
+    "Hatzerim F-15I SDB #2",
+    "Hatzerim F-15I SDB #3",
+    "Hatzerim F-15I SDB #4"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE",
+    "IRGC_C2"
+   ],
+   [
+    "Bavar-373 Bushehr",
+    "Bavar-373 Isfahan",
+    "Bavar-373 Tehran",
+    "Emad-3 Bn Khorramabad",
+    "Fattah-1 Bn Tabriz",
+    "IRGC Aerospace Force HQ",
+    "IRGC HQ Tehran",
+    "Kermanshah Missile City",
+    "Khatam al-Anbiya Central HQ",
+    "Kheibar Shekan Bn Kermanshah",
+    "Kheibar Shekan Bn Tabriz",
+    "Khordad-15 Ahvaz",
+    "Khordad-15 Kermanshah",
+    "Khordad-3 Bn Tabriz",
+    "Khorramabad Missile City",
+    "Missile Storage Kermanshah",
+    "Missile Storage Khorramabad",
+    "Najm-802 Radar Bushehr",
+    "Rezonans Radar Tehran",
+    "S-300PMU2 Fordow",
+    "S-300PMU2 Natanz"
+   ]
+  ],
+  [
+   "R1 IAF STRIKE",
+   "R1 IAF F-15I GBU-28",
+   "Israel",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Hatzerim F-15I GBU-28 #1",
+    "Hatzerim F-15I GBU-28 #2",
+    "Hatzerim F-15I GBU-28 #3",
+    "Hatzerim F-15I GBU-28 #4"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE"
+   ],
+   [
+    "AIR_DEFENSE",
+    "MISSILE_FORCE",
+    "IRGC_C2"
+   ],
+   [
+    "Kermanshah Missile City",
+    "Kheibar Shekan Bn Kermanshah",
+    "Khordad-15 Kermanshah",
+    "Missile Storage Kermanshah"
+   ]
+  ],
+  [
+   "R2 SALVO GULF BASES",
+   "R2 SALVO GULF BASES",
+   "Iran",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Kheibar Shekan Bn Kermanshah",
+    "Kheibar Shekan Bn Tabriz",
+    "Kheibar Shekan Bn Khorramabad",
+    "Kheibar Shekan Bn Isfahan",
+    "Emad-3 Bn Khorramabad",
+    "Emad-3 Bn Shiraz",
+    "Haj Qasem Bn Kermanshah",
+    "Haj Qasem Bn Hamadan",
+    "Fattah-1 Bn Tabriz",
+    "Fattah-1 Bn Isfahan",
+    "Dezful Bn Dezful",
+    "Dezful Bn Ahvaz",
+    "Hoveyzeh Bn Ahvaz",
+    "Hoveyzeh Bn Bushehr",
+    "Shahed-136 Bty Bandar Abbas",
+    "Shahed-136 Bty Jask",
+    "Shahed-136 Bty Bushehr",
+    "Shahed-136 Bty Ahvaz",
+    "Shahed-136 Bty Shiraz",
+    "Shahed-136 Bty Kermanshah",
+    "Shahed-238 Bty Isfahan",
+    "Shahed-238 Bty Kerman"
+   ],
+   [
+    "US_BASES",
+    "ISRAEL_MIL"
+   ],
+   [
+    "US_BASES",
+    "ISRAEL_MIL"
+   ],
+   null
+  ],
+  [
+   "R2 SALVO GULF BASES",
+   "R2 F-4E STRIKE",
+   "Iran",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Bushehr F-4E #1",
+    "Bushehr F-4E #2",
+    "Bushehr F-4E #3",
+    "Bushehr F-4E #4",
+    "Bushehr F-4E #5",
+    "Bushehr F-4E #6"
+   ],
+   [
+    "US_BASES",
+    "ISRAEL_MIL"
+   ],
+   [
+    "US_BASES",
+    "ISRAEL_MIL"
+   ],
+   [
+    "Ahmed Al Jaber AB",
+    "Al Udeid AB",
+    "Ali Al Salem AB",
+    "CENTCOM Forward HQ",
+    "Camp Arifjan HQ",
+    "Camp Buehring",
+    "NSA Bahrain 5th Fleet HQ",
+    "NSA Bahrain Port",
+    "Patriot Al Udeid",
+    "Patriot Ali Al Salem",
+    "Patriot Camp Arifjan",
+    "Patriot NSA Bahrain",
+    "RADR Team Al Udeid",
+    "RADR Team Ali Al Salem"
+   ]
+  ],
+  [
+   "R6 FLEET STRIKE",
+   "R6 FLEET STRIKE",
+   "Iran",
+   "Strike",
+   "{ type = \"sea\" }",
+   [
+    "Khalij Fars Bn Bandar Abbas",
+    "Khalij Fars Bn Jask",
+    "Khalij Fars Bn Chabahar",
+    "Zolfaghar Basir Bn Minab",
+    "Zolfaghar Basir Bn Kerman",
+    "Hormuz-2 Bn Bandar Abbas",
+    "Abu Mahdi Bn Jask",
+    "Abu Mahdi Bn Bushehr",
+    "Ghader Bn Qeshm",
+    "Ghader Bn Sirik",
+    "Ghader Bn Bandar Lengeh"
+   ],
+   [
+    "FLEET_CVN"
+   ],
+   [
+    "FLEET_CVN",
+    "FLEET_DECKS",
+    "FLEET_ESCORTS"
+   ],
+   null
+  ],
+  [
+   "R6 FLEET STRIKE",
+   "R6 SU-24 STRIKE",
+   "Iran",
+   "Strike",
+   "{ type = \"sea\" }",
+   [
+    "Bandar Abbas Su-24MK #1",
+    "Bandar Abbas Su-24MK #2",
+    "Bandar Abbas Su-24MK #3",
+    "Bandar Abbas Su-24MK #4",
+    "Bandar Abbas Su-24MK #5",
+    "Bandar Abbas Su-24MK #6"
+   ],
+   [
+    "FLEET_CVN"
+   ],
+   [
+    "FLEET_CVN",
+    "FLEET_DECKS",
+    "FLEET_ESCORTS"
+   ],
+   [
+    "CG-62 Robert Smalls",
+    "CVN-71 Theodore Roosevelt",
+    "CVN-73 George Washington",
+    "CVN-77 George H.W. Bush",
+    "DDG-103 Truxtun",
+    "DDG-113 John Finn",
+    "DDG-116 Thomas Hudner",
+    "DDG-119 Delbert D. Black",
+    "DDG-125 Jack H. Lucas",
+    "DDG-79 Oscar Austin",
+    "DDG-81 Winston S. Churchill",
+    "DDG-85 McCampbell",
+    "DDG-87 Mason",
+    "DDG-88 Preble",
+    "DDG-91 Pinckney",
+    "LHA-7 Tripoli",
+    "LHD-4 Boxer",
+    "LHD-8 Makin Island",
+    "LPD-28 Fort Lauderdale",
+    "LPD-29 Richard M. McCool Jr.",
+    "T-AO 205 John Lewis"
+   ]
+  ],
+  [
+   "R3 IAF ENERGY STRIKE",
+   "R3 IAF ENERGY STRIKE",
+   "Israel",
+   "Strike",
+   "{ type = \"land\" }",
+   [
+    "Hatzerim F-15I ENERGY #1",
+    "Hatzerim F-15I ENERGY #2",
+    "Hatzerim F-15I ENERGY #3",
+    "Hatzerim F-15I ENERGY #4"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "IRAN_ENERGY"
+   ],
+   [
+    "Abadan Refinery",
+    "Kharg Island Tanks North",
+    "Kharg Island Tanks South",
+    "Kharg Island Terminal"
+   ]
+  ]
+ ],
+ "deep_ad": [
+  "Bavar-373 Tehran",
+  "Bavar-373 Isfahan",
+  "S-300PMU2 Natanz",
+  "S-300PMU2 Fordow",
+  "Khordad-15 Ahvaz",
+  "Khordad-15 Kermanshah",
+  "Khordad-3 Bn Tabriz",
+  "Isfahan 8th TFB",
+  "Hamadan 3rd TFB",
+  "Tabriz 2nd TFB",
+  "Dezful 4th TFB"
+ ],
+ "tg": {
+  "US_BASES": [
+   "Al Udeid AB",
+   "Al Dhafra AB",
+   "Prince Sultan AB",
+   "Ali Al Salem AB",
+   "Ahmed Al Jaber AB",
+   "Muwaffaq Salti AB",
+   "CENTCOM Forward HQ",
+   "NSA Bahrain 5th Fleet HQ",
+   "NSA Bahrain Port",
+   "Camp Arifjan HQ",
+   "Camp Buehring",
+   "Patriot Al Udeid",
+   "Patriot Al Dhafra",
+   "Patriot Prince Sultan",
+   "Patriot Ali Al Salem",
+   "Patriot Camp Arifjan",
+   "Patriot Muwaffaq Salti",
+   "Patriot NSA Bahrain",
+   "THAAD Prince Sultan",
+   "RADR Team Al Udeid",
+   "RADR Team Al Dhafra",
+   "RADR Team Prince Sultan",
+   "RADR Team Ali Al Salem",
+   "RADR Team Muwaffaq Salti"
+  ],
+  "US_BASES_LIMITED": [
+   "Al Udeid AB",
+   "Ali Al Salem AB",
+   "NSA Bahrain 5th Fleet HQ"
+  ],
+  "MILITIA_TGTS": [
+   "Ali Al Salem AB",
+   "Ahmed Al Jaber AB",
+   "Muwaffaq Salti AB",
+   "Camp Arifjan HQ",
+   "Camp Buehring"
+  ],
+  "ISRAEL_MIL": [
+   "THAAD Nevatim (US Army)",
+   "Nevatim AB",
+   "Hatzerim AB",
+   "Ramon AB",
+   "Tel Nof AB",
+   "Ramat David AB",
+   "Arrow 3 Palmachim",
+   "Arrow 3 Negev",
+   "David's Sling Center",
+   "David's Sling North",
+   "Iron Dome Tel Aviv North",
+   "Iron Dome Tel Aviv South",
+   "Iron Dome Haifa",
+   "Iron Dome Beersheba",
+   "Iron Dome Galilee",
+   "Patriot Israel Center",
+   "Kirya IDF HQ Tel Aviv"
+  ],
+  "FLEET_CVN": [
+   "CVN-73 George Washington",
+   "CVN-77 George H.W. Bush",
+   "CVN-71 Theodore Roosevelt"
+  ],
+  "FLEET_ESCORTS": [
+   "CG-62 Robert Smalls",
+   "DDG-119 Delbert D. Black",
+   "DDG-116 Thomas Hudner",
+   "DDG-113 John Finn",
+   "DDG-87 Mason",
+   "DDG-88 Preble",
+   "DDG-125 Jack H. Lucas",
+   "DDG-85 McCampbell",
+   "DDG-91 Pinckney",
+   "LPD-28 Fort Lauderdale",
+   "DDG-79 Oscar Austin",
+   "LPD-29 Richard M. McCool Jr.",
+   "DDG-103 Truxtun",
+   "DDG-81 Winston S. Churchill",
+   "T-AO 205 John Lewis"
+  ],
+  "FLEET_DECKS": [
+   "LHA-7 Tripoli",
+   "LHD-4 Boxer",
+   "LHD-8 Makin Island"
+  ],
+  "RED_SEA": [
+   "DDG-72 Mahan",
+   "DDG-51 Arleigh Burke"
+  ],
+  "IRAN_AIRBASES": [
+   "Isfahan 8th TFB",
+   "Hamadan 3rd TFB",
+   "Tabriz 2nd TFB",
+   "Bushehr 6th TFB",
+   "Bandar Abbas 9th TFB",
+   "Shiraz 7th TFB",
+   "Dezful 4th TFB"
+  ],
+  "NUKE_SITES": [
+   "Pickaxe Mountain Portal North",
+   "Pickaxe Mountain Portal South",
+   "Natanz FEP",
+   "Fordow FFEP",
+   "Isfahan UCF"
+  ],
+  "PICKAXE": [
+   "Pickaxe Mountain Portal North",
+   "Pickaxe Mountain Portal South"
+  ],
+  "MISSILE_FORCE": [
+   "IRGC HQ Tehran",
+   "Khatam al-Anbiya Central HQ",
+   "IRGC Aerospace Force HQ",
+   "Kheibar Shekan Bn Kermanshah",
+   "Kheibar Shekan Bn Tabriz",
+   "Emad-3 Bn Khorramabad",
+   "Fattah-1 Bn Tabriz",
+   "Kermanshah Missile City",
+   "Khorramabad Missile City",
+   "Missile Storage Kermanshah",
+   "Missile Storage Khorramabad",
+   "Missile Storage Shiraz"
+  ],
+  "IRGC_C2": [
+   "IRGC HQ Tehran",
+   "Khatam al-Anbiya Central HQ",
+   "IRGC Aerospace Force HQ",
+   "Najm-802 Radar Bandar Abbas",
+   "Najm-802 Radar Bushehr",
+   "Ghadir OTH Radar Garmsar",
+   "Rezonans Radar Tehran",
+   "Bandar Abbas Naval Base",
+   "Bandar Abbas Sub Pens"
+  ],
+  "TEHRAN": [
+   "IRGC HQ Tehran",
+   "Khatam al-Anbiya Central HQ",
+   "IRGC Aerospace Force HQ",
+   "Tehran Government District",
+   "Tehran Center",
+   "Tehran Grid Node"
+  ],
+  "COUNTERFORCE": [
+   "Kermanshah Missile City",
+   "Khorramabad Missile City"
+  ],
+  "COASTAL_ASHM": [
+   "Khalij Fars Bn Bandar Abbas",
+   "Khalij Fars Bn Jask",
+   "Khalij Fars Bn Chabahar",
+   "Zolfaghar Basir Bn Minab",
+   "Zolfaghar Basir Bn Kerman",
+   "Hormuz-2 Bn Bandar Abbas",
+   "Abu Mahdi Bn Jask",
+   "Abu Mahdi Bn Bushehr",
+   "Ghader Bn Qeshm",
+   "Ghader Bn Sirik",
+   "Ghader Bn Bandar Lengeh"
+  ],
+  "AIR_DEFENSE": [
+   "Bavar-373 Tehran",
+   "Bavar-373 Isfahan",
+   "Bavar-373 Bushehr",
+   "S-300PMU2 Natanz",
+   "S-300PMU2 Fordow",
+   "Khordad-15 Bandar Abbas",
+   "Khordad-15 Ahvaz",
+   "Khordad-15 Kermanshah",
+   "Khordad-3 Bn Tabriz",
+   "Khordad-3 Bn Shiraz",
+   "Najm-802 Radar Bandar Abbas",
+   "Najm-802 Radar Bushehr",
+   "Ghadir OTH Radar Garmsar",
+   "Rezonans Radar Tehran"
+  ],
+  "IRAN_ENERGY": [
+   "Kharg Island Tanks North",
+   "Kharg Island Tanks South",
+   "Kharg Island Terminal",
+   "Abadan Refinery",
+   "Bandar Abbas Refinery",
+   "Isfahan Refinery",
+   "South Pars Gas Complex",
+   "Damavand Power Plant",
+   "Bandar Abbas Power Plant",
+   "Tehran Grid Node"
+  ],
+  "KHARG": [
+   "Kharg Island Tanks North",
+   "Kharg Island Tanks South",
+   "Kharg Island Terminal"
+  ],
+  "IRAN_NAVY": [
+   "76 Jamaran",
+   "78 Deylaman",
+   "FS 313-01 Shahid Soleimani",
+   "C 110-4 Shahid Bagheri",
+   "441 Makran"
+  ],
+  "HOUTHI_ISRAEL": [
+   "Ramon AB",
+   "Eilat Port"
+  ],
+  "ISRAEL_NORTH": [
+   "Ramat David AB",
+   "David's Sling North",
+   "Iron Dome Tel Aviv North",
+   "Iron Dome Haifa",
+   "Iron Dome Galilee",
+   "Orot Rabin Power Station",
+   "Haifa Bazan Refinery",
+   "Northern Command HQ Safed"
+  ],
+  "ISRAEL_CITY": [
+   "Kirya IDF HQ Tel Aviv",
+   "Tel Aviv Center",
+   "Reading Power Station",
+   "Orot Rabin Power Station",
+   "Haifa Bazan Refinery",
+   "Sorek Desalination"
+  ],
+  "GCC_OIL": [
+   "Abqaiq Processing Plant",
+   "Abqaiq Tank Farm",
+   "Ras Tanura Refinery",
+   "Ras Tanura Terminal",
+   "Juaymah Terminal",
+   "East-West Pipeline PS-1",
+   "East-West Pipeline PS-3",
+   "Khurais Field",
+   "Shaybah Field",
+   "Ruwais Refinery",
+   "Fujairah Terminal",
+   "Mina al-Ahmadi Refinery",
+   "Sitra Refinery",
+   "Ras Laffan LNG"
+  ],
+  "GCC_WATER": [
+   "Ras Al-Khair Power and Desal",
+   "Ras Al-Khair Desal Intake",
+   "Jubail Power and Desal",
+   "Jubail Desal Intake",
+   "Jebel Ali Power and Desal",
+   "Jebel Ali Desal Intake",
+   "Taweelah Power and Desal",
+   "Taweelah Desal Intake",
+   "Ras Abu Fontas Power and Desal",
+   "Ras Abu Fontas Desal Intake",
+   "Az-Zour Power and Desal",
+   "Az-Zour Desal Intake",
+   "Al Hidd Power and Desal",
+   "Al Hidd Desal Intake"
+  ],
+  "GCC_POWER": [
+   "Riyadh PP9 Power Plant",
+   "Riyadh Grid Node North",
+   "Riyadh Grid Node South",
+   "Dubai Grid Node",
+   "Abu Dhabi Grid Node",
+   "Kuwait Grid Node",
+   "Doha Grid Node"
+  ],
+  "HOUTHI_SAUDI": [
+   "Shoaiba Power and Desal",
+   "Shoaiba Desal Intake",
+   "Jizan Refinery",
+   "Jeddah North Bulk Plant",
+   "Jeddah Grid Node"
+  ],
+  "IRGCN_BOATS": [
+   "IRGCN Peykaap III #1",
+   "IRGCN Peykaap III #2",
+   "IRGCN Peykaap III #3",
+   "IRGCN Peykaap III #4",
+   "IRGCN Peykaap III #5",
+   "IRGCN Peykaap III #6",
+   "IRGCN Peykaap III #7",
+   "IRGCN Peykaap III #8",
+   "IRGCN Heidar #1",
+   "IRGCN Heidar #2",
+   "IRGCN Heidar #3",
+   "IRGCN Heidar #4",
+   "IRGCN Heidar #5",
+   "IRGCN Heidar #6"
+  ],
+  "DEEP_AD": [
+   "Bavar-373 Tehran",
+   "Bavar-373 Isfahan",
+   "S-300PMU2 Natanz",
+   "S-300PMU2 Fordow",
+   "Khordad-15 Ahvaz",
+   "Khordad-15 Kermanshah",
+   "Khordad-3 Bn Tabriz",
+   "Isfahan 8th TFB",
+   "Hamadan 3rd TFB",
+   "Tabriz 2nd TFB",
+   "Dezful 4th TFB"
+  ]
+ },
+ "new": [
+  [
+   "US OCA SOUTH",
+   "United States",
+   "Patrol",
+   "{ type = \"AAW\", zone = box(\"US_OCA_SOUTH\") }",
+   [
+    "Al Dhafra F-22A #1",
+    "Al Dhafra F-22A #2",
+    "Al Dhafra F-22A #3",
+    "Al Dhafra F-22A #4",
+    "Al Dhafra F-22A #5",
+    "Al Dhafra F-22A #6"
+   ]
+  ],
+  [
+   "US OCA NORTH",
+   "United States",
+   "Patrol",
+   "{ type = \"AAW\", zone = box(\"US_OCA_NORTH\") }",
+   [
+    "Ahmed Al Jaber F-16CM CAP #1",
+    "Ahmed Al Jaber F-16CM CAP #2",
+    "Ahmed Al Jaber F-16CM CAP #3",
+    "Ahmed Al Jaber F-16CM CAP #4",
+    "Ahmed Al Jaber F-16CM CAP #5",
+    "Ahmed Al Jaber F-16CM CAP #6"
+   ]
+  ],
+  [
+   "US ASUW HORMUZ",
+   "United States",
+   "Patrol",
+   "{ type = \"SUR_SEA\", zone = box(\"US_ASUW_HORMUZ\") }",
+   [
+    "Al Udeid MQ-9A #1",
+    "Al Udeid MQ-9A #2",
+    "Al Dhafra MQ-9A #1",
+    "Al Dhafra MQ-9A #2",
+    "Al Dhafra MQ-9A #3",
+    "Al Dhafra MQ-9A #4",
+    "31st MEU AH-1Z #1",
+    "31st MEU AH-1Z #2"
+   ]
+  ],
+  [
+   "CSG STANDOFF JAMMING",
+   "United States",
+   "Support",
+   "{ zone = box(\"US_ECM_HORMUZ\") }",
+   [
+    "CVW-5 EA-18G ECM",
+    "CVW-7 EA-18G ECM",
+    "CVW-9 EA-18G ECM"
+   ]
+  ]
+ ]
+}

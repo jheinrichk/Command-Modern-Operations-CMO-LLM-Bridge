@@ -180,8 +180,7 @@ def parse_answer_directives(text):
     out = []
     for m in re.finditer(r"BRIDGE_ANSWER\s*:\s*([A-Za-z ,;/]+)", text or ""):
         for tok in re.split(r"[;,/]", m.group(1)):
-            words = tok.strip().upper().split()
-            # "YES then click Start" still means YES
-            if words and words[0] in CHOICES:
-                out.append(words[0])
+            tok = tok.strip().upper()
+            if tok in CHOICES:
+                out.append(tok)
     return out

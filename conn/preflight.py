@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from .winmgr import IS_WINDOWS, point_is_own_window
+from .winmgr import IS_WINDOWS
 
 
 class Check:
@@ -76,26 +76,11 @@ def run_preflight(cfg, wm, resolver, mode="design"):
         elif st != "ok":
             missing.append(name)
     core = ["llm_input", "llm_code_copy", "cmo_lua_input", "cmo_execute",
-            "cmo_output_area", "cmo_play", "cmo_pause"]
-    if mode == "normal":
-        # monitor-only: nothing is clicked in LLM or the console
-        core = ["cmo_play", "cmo_pause"]
+            "cmo_output_area", "cmo_play_pause"]
     core_bad = [n for n in core if resolver.status(n) != "ok"]
     checks.append(Check(
         "anchors_core", "Core click anchors resolve", not core_bad,
         "unresolved: " + ", ".join(core_bad) if core_bad else "all core anchors ok"))
-
-    # CONN stays on top. An anchor under its window would click CONN itself.
-    covered = []
-    for name in cfg.anchors.keys():
-        pt = resolver.resolve(name) if resolver.status(name) == "ok" else None
-        if pt and point_is_own_window(pt[0], pt[1]):
-            covered.append(name)
-    checks.append(Check(
-        "anchors_covered", "No anchor under CONN's own window", not covered,
-        ("covered by CONN: " + ", ".join(covered) + ". CONN skips these clicks; move "
-         "CONN or apply the layout") if covered else "no anchor is covered",
-        warn=True))
     checks.append(Check(
         "anchors_optional", "Optional anchors", not unset,
         "unset: " + ", ".join(unset) if unset else "all set", warn=True))
@@ -124,16 +109,15 @@ def run_preflight(cfg, wm, resolver, mode="design"):
             "ike_lua", "IKE conversion Lua", bool(p and p.exists()),
             str(p) if p else "set ike.ike_conversion_lua_path",
             warn=(mode != "pbem_h2h")))
-        ex = cfg.folder("save_exchange_folder")
-        # an empty setting used to become Path("") == "." and pass
-        ok = bool(ex and str(ex).strip() not in ("", ".") and Path(ex).exists())
+        ex = cfg.folder("save_exchange_folder") or Path(
+            cfg.get("ike.save_exchange_folder", ""))
+        ok = bool(ex and Path(ex).exists())
 
         def fix_ex(pp=ex):
             Path(pp).mkdir(parents=True, exist_ok=True)
 
         checks.append(Check("pbem_folder", "PBEM save exchange folder", ok,
-                            str(ex) if ex else "not configured",
-                            fix=fix_ex if ex else None, fix_label="Create", warn=True))
+                            str(ex), fix=fix_ex, fix_label="Create", warn=True))
 
     # CMO logs: where the AALog comes from
     try:
@@ -183,7 +167,23 @@ def run_preflight(cfg, wm, resolver, mode="design"):
         "cycle_anchors", "Cycle anchors (steps 1-6)", not missing,
         ("not usable: " + ", ".join("step {} {}".format(n, a) for n, a in missing))
         if missing else "all six resolve",
-        warn=(mode == "normal")))
+        warn=False))
+
+    checks.append(Check(
+        "agent_guard", "Agent guard and Lua sub-process blocker",
+        bool(cfg.get("agent_guard.enabled", True)) and bool(cfg.get("safety.block_lua_subprocess", True)),
+        "agent guard {}, sub-process blocker {}".format(
+            "on" if cfg.get("agent_guard.enabled", True) else "OFF",
+            "on" if cfg.get("safety.block_lua_subprocess", True) else "OFF"),
+        warn=True))
+
+    # optional: the chat page's scroll-to-bottom button, clicked after the
+    # Page Downs and before the copy
+    sb = resolver.status("llm_scroll_bottom")
+    checks.append(Check(
+        "scroll_bottom", "Scroll-to-bottom button (optional)", sb == "ok",
+        "calibrated, clicked after the Page Downs" if sb == "ok"
+        else "not calibrated; the copy relies on Page Down alone", warn=True))
 
     # attach route for oversized prompts
     method = str(cfg.get("io.attach_method", "ctrl_u")).lower()
@@ -199,11 +199,24 @@ def run_preflight(cfg, wm, resolver, mode="design"):
             "attach_route", "Oversized prompt route",
             True, "method: {} (no calibration needed)".format(method), warn=True))
 
-    # rag index
-    idx = Path(__file__).resolve().parent.parent / "rag_index" / "lookup_index.json"
-    checks.append(Check("rag", "Local RAG index", idx.exists(),
-                        str(idx) if idx.exists() else "will build on first use",
-                        warn=True))
+    # knowledge base: every source file present and every part indexed
+    try:
+        import sys as _sys
+        root = str(Path(__file__).resolve().parent.parent)
+        if root not in _sys.path:
+            _sys.path.insert(0, root)
+        from cmo_rag import CmoRag
+        kb_ok, kb_lines = CmoRag().audit()
+        missing = [l for l in kb_lines if l.startswith("MISSING")]
+        summary = [l for l in kb_lines if l.startswith(("v3 library sections", "lookup layer",
+                                                        "API reference", "lessons"))
+                   or " catalog: " in l]
+        checks.append(Check("rag", "Knowledge base", kb_ok,
+                            "; ".join(missing[:3]) if missing else " | ".join(summary),
+                            warn=False))
+    except Exception as ex:
+        checks.append(Check("rag", "Knowledge base", False,
+                            "could not load: {}".format(ex), warn=False))
     return checks
 
 

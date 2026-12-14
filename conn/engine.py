@@ -1,10 +1,10 @@
 """
 conn.engine  -  the run loop that CONN drives.
 
-Everything that touches the screen goes through Actuator, which is the single
-place the dry-run switch is enforced: in dry run no click, key or paste is
-ever synthesized and the loop is fed stub responses so the sequence can be
-rehearsed safely.
+Everything that touches the screen goes through Actuator. CONN always runs
+live. The Actuator keeps an internal no-input switch (dry_run) that only the
+headless test suite turns on, so the tests can rehearse the loop without
+moving the mouse; nothing in CONN or its settings exposes it.
 
 The engine runs on a worker thread and communicates only by pushing events
 onto a queue, so a sixty second wait never freezes the UI.
@@ -19,15 +19,14 @@ from pathlib import Path
 
 from . import luacheck
 from .apiguard import ApiGuard
+from .agentguard import AgentGuard, scan_lua_subprocess
 from .agents import build_commanders
 from .clipio import Clipboard
-from .config import num
 from .ike import IkeFinalizer
 from .session import Session
 from .cmologs import CmoLogs, parse_attach_directives
 from . import popups as _popups
 from . import mapshot as _mapshot
-from . import winmgr as _winmgr
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 if str(PKG_ROOT) not in sys.path:
@@ -38,16 +37,28 @@ try:
 except Exception:
     pyautogui = None
 
-# pyautogui's fail-safe (pointer slammed into a screen corner) is the
-# operator's hardware abort. It must stop the run, not be logged as a
-# failed click and ignored.
-_FAILSAFE = ((pyautogui.FailSafeException,)
-             if pyautogui is not None and hasattr(pyautogui, "FailSafeException") else ())
-
 try:
     from cmo_rag import CmoRag
 except Exception:
     CmoRag = None
+
+try:
+    from cmo_rag_query import (RetrievalPlanner, error_symbols, has_executable_lua,
+                               parse_queries, strip_query_lines)
+except Exception:
+    RetrievalPlanner = None
+
+    def parse_queries(text):
+        return []
+
+    def strip_query_lines(code):
+        return code
+
+    def has_executable_lua(code):
+        return bool((code or "").strip())
+
+    def error_symbols(output, code=""):
+        return [], []
 
 try:
     from cmo_sim_control import SimController, parse_control_directives
@@ -74,23 +85,40 @@ BRIDGE_INSTRUCTION = (
     "GUIDs_ARE_NOT_DBIDs;NEVER_GUESS_DBIDs_OR_LOADOUT_IDS\n"
     "CONSOLE:NEVER_CALL_Tool_EmulateNoConsole(true);IT_SILENCES_EVERY_print_UNTIL_SWITCHED_OFF\n"
     "STATE_LINE:PRINT_NEXT_RECOMMENDED_STATE_ONCE_AT_THE_END;NOT_IN_EARLY_EXIT_BRANCHES\n"
+    "EXECUTION:DO_ALL_BRIDGE_WORK_YOURSELF_DIRECTLY_IN_THIS_CONVERSATION;NO_AGENTS,SUBAGENTS,SUBTASKS_OR_"
+    "SUB_PROCESSES_ON_YOUR_SIDE;THE_BRIDGE_STOPS_AND_WARNS_THE_OPERATOR_WHEN_YOUR_REPLY_SHOWS_THEM;"
+    "THE_LOCAL_LIBRARY_(BRIDGE_QUERY)_AND_THE_CONSOLE_OUTPUT_ARE_ALL_A_CYCLE_NEEDS\n"
     "PERSISTENCE:KEEP_WORKING_UNTIL_THE_REQUEST_IS_FULFILLED;A_FAILED_RUN_IS_A_REPAIR_CYCLE_NOT_AN_ENDING;"
     "USE_THE_ERROR_TEXT_AND_THE_RETRIEVED_CONTEXT_TO_FIX_AND_RETRY\n"
     "FINISH:WHEN_THE_REQUEST_IS_FULLY_ANSWERED_PRINT_'BRIDGE_DONE:<one line summary>'_AND_NEXT_RECOMMENDED_STATE:DONE\n"
     "GIVE_UP:ONLY_WHEN_YOU_TRULY_CANNOT_PROCEED_WITHOUT_THE_USER_PRINT_"
     "'BRIDGE_HALT:<what you need from the user and why>'\n"
     "ERRORS:AFTER_A_FAILED_CALL_PRINT_'CMO_ERROR|FUNCTION=<_errfnc_>|NUMBER=<_errnum_>|MESSAGE=<_errmsg_>'\n"
-    "LESSONS:FOR_ANY_DURABLE_FINDING_PRINT_'RAG_NOTE: <one sentence>';THE_BRIDGE_INGESTS_IT_FOR_ALL_FUTURE_CYCLES;RETRACT_WRONG_HYPOTHESES_THE_SAME_WAY\n"
+    "QUERY:BEFORE_USING_ANY_CMO_FUNCTION,PARAMETER_FIELD,WRAPPER_PROPERTY,ENUM_VALUE,DBID_OR_LOADOUT_NOT_SHOWN_IN_THIS_PROMPT,"
+    "ASK_THE_LOCAL_LIBRARY_INSTEAD_OF_GUESSING:ONE_LINE_PER_QUERY_'-- BRIDGE_QUERY: <KIND> <ARGS>'_INSIDE_THE_LUA_BLOCK;"
+    "A_REPLY_HOLDING_ONLY_QUERY_LINES_IS_ANSWERED_AT_ONCE_WITH_NO_CMO_RUN;"
+    "WITH_CODE_PRESENT_THE_CODE_RUNS_AND_THE_ANSWERS_ARRIVE_WITH_THE_NEXT_PROMPT\n"
+    "QUERY_KINDS:API <symbol>[ full]|SIG <symbol>|PROPS <wrapper>|PARAMS <selector or symbol>|ENUM <type>|"
+    "EXAMPLES <symbol>|RECIPE <topic>|SEARCH <text>|LESSONS <topic> [status=verified|hypothesis|disproven]|"
+    "SYMBOLS <prefix or category>|DB <name> [type= country= service= year=1990|1985-1995|<=1990 active=<year> "
+    "match=exact|partial|fuzzy page=<n>]|DBID <dbid> or <Type>:<dbid>|LOADOUTS <aircraft dbid>|"
+    "LOADOUT <loadout dbid>|COUNTRIES [text]|SERVICES [text]|HELP\n"
+    "LESSONS:PRINT_'RAG_VERIFIED: <finding>'_ONLY_FROM_THE_BRANCH_THAT_CONFIRMED_IT_BY_READBACK;"
+    "PRINT_'RAG_HYPOTHESIS: <claim>'_FOR_AN_UNTESTED_IDEA;"
+    "PRINT_'RAG_DISPROVEN: <claim or lesson id> because <evidence>'_WHEN_A_TEST_REFUTES_ONE;"
+    "'RAG_VERIFIED: <lesson id>'_PROMOTES_A_STORED_LESSON;ONLY_LINES_THAT_REACH_THE_CONSOLE_COUNT_AS_EVIDENCE;"
+    "LESSONS_MARKED_UNTESTED_ARE_CLAIMS,KNOWN_FALSE_ONES_ARE_REFUTED\n"
     "ATTACH:TO_SEE_CMO'S_AFTER_ACTION_LOG_PRINT_'BRIDGE_ATTACH: AALOG'_(OPTIONAL_tail=<lines>);"
     "FOR_A_MAP_SCREENSHOT_'BRIDGE_ATTACH: MAPSHOT';FOR_THE_LATEST_CRASH_LOG_'BRIDGE_ATTACH: EXCEPTIONLOG';"
     "FOR_THE_LUA_CONSOLE_HISTORY_'BRIDGE_ATTACH: LUAHISTORY';"
     "FOR_TIME,SCORE,LOSSES,KILLS,ORDER_OF_BATTLE,CONTACTS_AND_MISSIONS_'BRIDGE_ATTACH: STATUS'_(OPTIONAL_side=<name,underscores_for_spaces>);"
     "THEY_ARRIVE_WITH_THE_NEXT_PROMPT\n"
     "POPUPS:A_SCENARIO_MsgBox_STOPS_THE_CLOCK_AND_BLOCKS_THE_CONSOLE;DECLARE_THE_ANSWER_BEFORE_THE_WINDOW_RUNS_WITH_"
-    "'-- BRIDGE_ANSWER: YES'_AS_A_COMMENT_LINE_INSIDE_THE_LUA_BLOCK_(OR_NO_/_CANCEL;_A_SEQUENCE_AS_'-- BRIDGE_ANSWER: NO; YES');THE_BRIDGE_ACTIVATES_THE_BOX,_TABS_TO_THE_BUTTON_AND_PRESSES_ENTER;"
+    "'BRIDGE_ANSWER: YES'_(OR_NO_/_CANCEL;_A_SEQUENCE_AS_'BRIDGE_ANSWER: NO; YES');THE_BRIDGE_ACTIVATES_THE_BOX,_TABS_TO_THE_BUTTON_AND_PRESSES_ENTER;"
     "IF_A_BOX_APPEARS_WITH_NO_ANSWER_DECLARED_THE_WINDOW_ENDS_EARLY_AND_THE_NEXT_PROMPT_CARRIES_'POPUP_PENDING'_WITH_ITS_TEXT_AND_BUTTONS\n"
-    "DATABASE:TO_LOOK_UP_A_PLATFORM_IN_DB3000_v515_PRINT_'BRIDGE_LOOKUP: <name>'_(OPTIONAL_type=Aircraft|Ship|Submarine|Facility);"
-    "THE_NEXT_PROMPT_LISTS_EVERY_MATCH_WITH_DBID,_OPERATOR_COUNTRY,_SERVICE,_YEAR,_HYPOTHETICAL/DEPRECATED_FLAGS_AND_FOR_AIRCRAFT_THE_VALID_LOADOUT_IDS\n"
+    "DATABASE:DBIDS_AND_LOADOUT_IDS_COME_ONLY_FROM_BRIDGE_QUERY_DB/DBID/LOADOUTS_(THE_LOCAL_DB3000_CATALOG);"
+    "ROWS_CARRY_TYPE:DBID,_OPERATOR_COUNTRY,_SERVICE,_YEARS_AND_HYPOTHETICAL/DEPRECATED_FLAGS;"
+    "LOADOUT_INVENTORIES_ARE_COMPLETE;'BRIDGE_LOOKUP: <name>'_STILL_WORKS_AS_A_DB_QUERY\n"
     "PINNED:THE_PINNED_RULES_IN_THE_RETRIEVED_CONTEXT_APPLY_EVERY_CYCLE;CHECK_MISSION_DOCTRINE_AND_STATE_FLAGS_BEFORE_ASSERTING_A_CAUSE\n"
     "RETURN:FIRST_EXECUTABLE_LUA_CODE_BLOCK_ONLY\n"
     "SCRIPT:CMO_LUA_COMPATIBLE;USE_LOCAL_VARIABLES;PCALL_FOR_CRITICAL_OPS\n"
@@ -100,10 +128,12 @@ BRIDGE_INSTRUCTION = (
     "SAFETY:USER_EXPLICITLY_ALLOWED_TO_RUN_LUA_IN_THIS_SCENARIO;"
     "NO_os.execute;NO_FILESYSTEM_DELETION;NO_SHELL\n"
     "OPTIONAL:YOU_MAY_EMIT_ONE_LINE_'BRIDGE_CONTROL:<OPS>'_TO_DRIVE_THE_SIM\n"
-    "  OPS_ARE:PLAY_OR_PAUSE_OR_COMPRESS=<n>_OR_RUNFOR=<seconds>_OR_RESET_OR_RELOAD_OR_START;"
+    "  OPS_ARE:PLAY_OR_PAUSE_OR_RUNFOR=<seconds>;"
     "SEPARATE_MULTIPLE_OPS_WITH_SEMICOLONS_e.g._'BRIDGE_CONTROL: RUNFOR=900';"
-    "EMIT_COMPRESS=<n>_ONLY_WHEN_THE_TASK_SAYS_THE_BRIDGE_OWNS_COMPRESSION;"
-    "OTHERWISE_THE_OPERATOR_HAS_SET_IT_BY_HAND_AND_RUNFOR_ALONE_IS_CORRECT\n"
+    "TIME_COMPRESSION_IS_SET_BY_HAND_BY_THE_OPERATOR;THE_BRIDGE_CANNOT_CHANGE_IT,"
+    "RESET_OR_RELOAD_THE_SCENARIO;"
+    "IN_A_TEST_STAGE_THE_BRIDGE_RUNS_A_TEST_WINDOW_UNLESS_THE_REPLY_SAYS_'BRIDGE_CONTROL: PAUSE'"
+    "_OR_PRINTS_'TEST_GATE: CLOSED'(BUILD_NOT_READY_TO_RUN)\n"
     "OUTPUT:CODE_FIRST;NO_PROSE_BEFORE_CODE\n"
     "FORMAT_HARD_REQUIREMENT:START_EXACTLY_WITH_TRIPLE_BACKTICK_LUA_AND_END_EXACTLY_WITH_TRIPLE_BACKTICK"
 )
@@ -166,40 +196,8 @@ LINEAR = {"AUDIT": "EVALUATE", "DESIGN": "DEPLOY", "DEPLOY": "TEST", "TEST": "EV
           "REPORT": "DONE", "PLAYTEST": "PLAYTEST"}
 
 
-class Aborted(BaseException):
-    """Operator abort. A BaseException so that the many broad
-    'except Exception' guards cannot swallow it and keep a run going."""
+class Aborted(Exception):
     pass
-
-
-class Halted(BaseException):
-    """The run cannot continue safely without the operator. Carries the
-    reason shown in the log and in the stop dialog."""
-    pass
-
-
-# Browser window titles carry the tab title plus browser furniture that
-# changes on its own ("and 3 more pages", the profile name). Strip that so
-# the tab guard compares only the conversation's own title.
-_TAB_MORE_RE = re.compile(r"\s+and \d+ more (?:tabs?|pages?)", re.I)
-_TAB_BROWSER_RE = re.compile(
-    r"\s+[-\u2014]\s+(?:Microsoft\W*Edge|Google Chrome|Mozilla Firefox|Brave|"
-    r"Chromium|Opera)\s*$", re.I)
-_TAB_PROFILE_RE = re.compile(
-    r"\s+[-\u2014]\s+(?:Personal|Work|Guest|Profile \d+|\[?InPrivate\]?)\s*$", re.I)
-GENERIC_TAB_RE = re.compile(
-    r"^(?:(?:new chat|new conversation|untitled)(?:\s+[-\u2014|]\s+llm)?|llm|llm\.ai)?$",
-    re.I)
-REPLY_COMPLETE_RE = re.compile(r"NEXT_RECOMMENDED_STATE|BRIDGE_DONE|BRIDGE_HALT")
-
-
-def normalize_tab_title(title):
-    t = (title or "").replace("\u200b", "").strip()
-    t = _TAB_MORE_RE.sub("", t)
-    for _ in range(2):
-        t = _TAB_BROWSER_RE.sub("", t)
-        t = _TAB_PROFILE_RE.sub("", t)
-    return t.strip()
 
 
 # ----------------------------------------------------------------------
@@ -214,15 +212,16 @@ class Actuator:
         self.emit = emit
         self.dry_run = dry_run
         self.clip = Clipboard(cfg, log=lambda m: emit("log", text=m), dry_run=dry_run)
-        # set by the Engine: returns True once Abort is pressed during a run.
-        # Every synthetic input checks it first, so Ctrl+Alt+X stops the
-        # very next click or paste instead of the next loop boundary.
-        self.abort_check = None
 
-    def _stop_if_aborted(self):
-        chk = self.abort_check
-        if chk is not None and chk():
-            raise Aborted()
+    def set_clock_state(self, running):
+        """Tell the toggle tracker what the clock is doing right now. Use
+        after starting or stopping the clock by hand mid-run."""
+        if self.sim is not None:
+            self.sim.sync_running_state(bool(running))
+            self.emit("log", text="clock state set to {} by the operator".format(
+                "RUNNING" if running else "paused"))
+            return True
+        return False
 
     def set_dry_run(self, on):
         self.dry_run = bool(on)
@@ -236,7 +235,6 @@ class Actuator:
         return self.resolver.resolve(anchor)
 
     def click(self, anchor, label=None):
-        self._stop_if_aborted()
         pt = self.point(anchor)
         if not pt:
             self.emit("log", text="anchor unresolved: {}".format(anchor), level="warn")
@@ -247,30 +245,17 @@ class Actuator:
             return True
         if not pyautogui:
             return False
-        if _winmgr.point_is_own_window(pt[0], pt[1]):
-            # CONN is always on top. A click here would press whatever CONN
-            # widget sits at that spot (a checkbox, a button) instead of the
-            # target. Seen with cmo_popup_ok under the LLM_SCEN_DEV layout.
-            self.emit("log", text="skipped click {} at {},{}: that point is under CONN's own "
-                                  "window. Move CONN or apply the layout.".format(
-                                      label or anchor, pt[0], pt[1]), level="warn")
-            return False
         try:
             pyautogui.moveTo(pt[0], pt[1], duration=0.08)
             pyautogui.click(pt[0], pt[1])
             self.emit("act", text="click {} at {},{}".format(label or anchor, pt[0], pt[1]))
             self._pause()
             return True
-        except _FAILSAFE:
-            self.emit("log", text="pyautogui fail-safe: the pointer is in a screen corner. "
-                                  "Treating it as Abort.", level="warn")
-            raise Aborted()
         except Exception as ex:
             self.emit("log", text="click failed {}: {}".format(anchor, ex), level="warn")
             return False
 
     def hotkey(self, *keys):
-        self._stop_if_aborted()
         if self.dry_run:
             self.emit("act", text="DRY RUN hotkey {}".format("+".join(keys)))
             return True
@@ -280,13 +265,10 @@ class Actuator:
             pyautogui.hotkey(*keys)
             self._pause()
             return True
-        except _FAILSAFE:
-            raise Aborted()
         except Exception:
             return False
 
     def press(self, key):
-        self._stop_if_aborted()
         if self.dry_run:
             self.emit("act", text="DRY RUN press {}".format(key))
             return True
@@ -296,17 +278,12 @@ class Actuator:
             pyautogui.press(key)
             self._pause()
             return True
-        except _FAILSAFE:
-            raise Aborted()
         except Exception:
             return False
 
     def paste_text(self, text, label="text"):
-        self._stop_if_aborted()
         try:
             return self._paste_text(text, label)
-        except Aborted:
-            raise
         except Exception as ex:
             self.emit("log", text="paste {} failed ({}): {}".format(
                 label, type(ex).__name__, ex), level="warn")
@@ -345,11 +322,8 @@ class Actuator:
         return True
 
     def attach_file(self, path, input_anchor="llm_input"):
-        self._stop_if_aborted()
         try:
             return self._attach_file(path, input_anchor)
-        except Aborted:
-            raise
         except Exception as ex:
             self.emit("log", text="attach failed ({}): {}, falling back".format(
                 type(ex).__name__, ex), level="warn")
@@ -389,22 +363,7 @@ class Actuator:
             self._pause(0.5)
             self.click("llm_attach_menu", "attach menu entry")
 
-        self._pause(num(self.cfg.get("timing.file_dialog_wait_seconds", 1.5), 1.5))
-        if _winmgr.IS_WINDOWS and self.cfg.get("io.verify_file_dialog", True):
-            # Make sure the Open dialog is really up before pasting a path and
-            # pressing Enter. If the shortcut missed, the path went into the
-            # chat box and Enter sent it to LLM as a message.
-            waited = 0.0
-            while _winmgr.foreground_class() != "#32770" and waited < 3.0:
-                time.sleep(0.25)
-                waited += 0.25
-            if _winmgr.foreground_class() != "#32770":
-                self.emit("log", text="the file dialog did not open; not attaching {}. If "
-                                      "your browser's dialog is never detected, untick 'Check "
-                                      "the file dialog opened' in Settings."
-                          .format(Path(str(path)).name), level="warn")
-                self.press("escape")      # closes a dialog that opens late
-                return False
+        self._pause(float(self.cfg.get("timing.file_dialog_wait_seconds", 1.5)))
         # calibrated dialog anchors are honored on every route: the filename
         # field normally owns focus, but clicking it first costs nothing and
         # saves the run when the dialog opens unfocused
@@ -431,65 +390,73 @@ class Actuator:
         wait = int(self.cfg.get("timing.upload_wait_base_seconds", 5)) +             (size // 102400) * int(self.cfg.get("timing.upload_wait_per_100kb_seconds", 2))
         self.emit("act", text="attached {} ({} bytes), waiting {}s for the upload"
                   .format(path, size, wait))
-        end = time.time() + wait
-        while time.time() < end:
-            self._stop_if_aborted()
-            time.sleep(min(0.25, max(0.0, end - time.time())))
+        time.sleep(wait)
         return True
 
     def scroll_to_reply(self, anchor, times=None, pause=None, label="reply"):
-        """Page Down in the browser before copying.
+        """Page Down in the browser before copying, then click the chat
+        page's scroll-to-bottom button when it is calibrated.
 
         The code block's copy control is only rendered once the reply is
         scrolled into view, so the copy has to be preceded by a scroll or it
-        lands on an empty or partial selection.
+        lands on an empty or partial selection. Page Down alone can stop
+        short of a long reply; the page's own scroll-to-bottom button
+        (anchor llm_scroll_bottom) always lands on the newest output.
         """
         times = int(self.cfg.get("timing.llm_scroll_page_downs", 2)
                     if times is None else times)
         pause = float(self.cfg.get("timing.llm_scroll_pause_seconds", 0.4)
                       if pause is None else pause)
-        if times <= 0:
+        # order: Page Downs, then the jump-to-bottom button, then (in the
+        # caller) the Copy click
+        if self.dry_run:
+            if times > 0:
+                self.emit("act", text="DRY RUN {} x pagedown over {}".format(times, label))
+            self.scroll_to_bottom(label)
+            return True
+        if times > 0:
+            # focus the reply area first, otherwise the key goes to whatever had focus
+            self.click(anchor, label)
+            self._pause(0.15)
+            for _ in range(times):
+                self.press("pagedown")
+                self._pause(pause)
+            self.emit("act", text="{} x pagedown over {}".format(times, label))
+        bottom = self.scroll_to_bottom(label)
+        return times > 0 or bottom
+
+    def scroll_to_bottom(self, label="reply"):
+        """Click the LLM page's scroll-to-bottom button (anchor
+        llm_scroll_bottom). Skipped when the anchor is not calibrated."""
+        if not self.resolver.has("llm_scroll_bottom"):
             return False
         if self.dry_run:
-            self.emit("act", text="DRY RUN {} x pagedown over {}".format(times, label))
+            self.emit("act", text="DRY RUN scroll-to-bottom button over {}".format(label))
             return True
-        # focus the reply area first, otherwise the key goes to whatever had focus
-        self.click(anchor, label)
-        self._pause(0.15)
-        for _ in range(times):
-            self.press("pagedown")
-            self._pause(pause)
-        self.emit("act", text="{} x pagedown over {}".format(times, label))
+        self.click("llm_scroll_bottom", "scroll-to-bottom button")
+        self._pause(float(self.cfg.get("timing.llm_scroll_bottom_settle_seconds", 0.8)))
         return True
 
     def copy_region(self, anchor, label="region"):
-        """Click into an area, select all, copy, return the text.
-
-        Returns "" when the click could not be made or the copy did not
-        change the clipboard. Without that check a failed copy returned
-        whatever was already on the clipboard, and that was read as the
-        console output."""
+        """Click into an area, select all, copy, return the text."""
         if self.dry_run:
             self.emit("act", text="DRY RUN copy from {}".format(label))
             return "[DRY RUN: no text copied from {}]".format(label)
-        if not self.click(anchor, label):
-            return ""
+        self.click(anchor, label)
         self._pause(0.3)
         self.hotkey(*tuple(self.cfg.get("hotkeys.select_all", ["ctrl", "a"])))
         self._pause(0.2)
-        prior = self.clip.read()
-        sentinel = "CONN_COPY_SENTINEL_{}".format(int(time.time() * 1000))
-        self.clip.write(sentinel)
+        self.clip.save()
         try:
             self.hotkey(*tuple(self.cfg.get("hotkeys.copy", ["ctrl", "c"])))
             self._pause(0.5)
             text = self.clip.read()
         finally:
-            if prior is not None and self.cfg.get("io.guard_clipboard", True):
-                self.clip.write(prior)
-        if not text or text == sentinel:
-            return ""
-        return text
+            saved = self.clip._saved
+            self.clip._saved = None
+            if saved is not None:
+                self.clip.write(saved)
+        return text or ""
 
     def copy_button(self, anchor, label="code block"):
         """Click the code block's own Copy control and read what it puts on
@@ -511,7 +478,6 @@ class Actuator:
         deadline = time.time() + settle
         text = ""
         while time.time() < deadline:
-            self._stop_if_aborted()
             cur = self.clip.read()
             if cur and cur != sentinel:
                 text = cur
@@ -525,14 +491,10 @@ class Actuator:
         return text or ""
 
     def clear_field(self, anchor, label="field"):
-        """Focus a field and empty it. Returns False when the field could
-        not be clicked, so nothing is typed into whatever has focus."""
-        if not self.click(anchor, label):
-            return False
+        self.click(anchor, label)
         self._pause(0.15)
         self.hotkey(*tuple(self.cfg.get("hotkeys.select_all", ["ctrl", "a"])))
         self.press("delete")
-        return True
 
 
 # ----------------------------------------------------------------------
@@ -544,28 +506,29 @@ class Engine:
         self.wm = wm
         self.resolver = resolver
         self.bus = bus or queue.Queue()
-        self.dry_run = bool(cfg.get("ui.dry_run_default", True))
+        # internal no-input switch for the test suite only; CONN runs live
+        self.dry_run = False
         self.act = Actuator(cfg, resolver, self.emit, self.dry_run)
         self.rag = None
         self.guard = ApiGuard(cfg)
+        self.agent_guard = AgentGuard(cfg)
         self.sim = None
         self.session = None
         self.logs = None            # CmoLogs, created on first use
         self._pending_attach = []   # (path, caption) to send with the next prompt
-        self._pending_by_side = {}  # side -> [(path, caption)] for that commander only
-        self._last_reply_raw = ""   # the last reply accepted, to spot a stale copy
-        self._popup_seen = None     # hwnd of the box already reported as pending
         self._answers = []          # declared answers for scenario message boxes
         self._popup_hold = False    # a box ended the last window early
+        # retrieval planner: what each cycle was given and how it ended,
+        # so a run of failures gets new material instead of the same context
+        self.rplan = RetrievalPlanner.from_cfg(cfg) if RetrievalPlanner else None
+        self._query_rounds = 0      # consecutive query-only replies
+        self._last_task = ""        # the last stage task, for query rounds
         self.thread = None
         self._last_prompt = ""
         self._last_token = ""
         self._abort = threading.Event()
         self._pause = threading.Event()
         self._step = threading.Event()
-        self.act.abort_check = lambda: self._abort.is_set() and self.state.get("running")
-        self._tab_lock = ""         # conversation title locked after the first good reply
-        self._tab_seen = ""         # last title logged
         self.state = {
             "running": False, "mode": "design", "stage": "IDLE", "cycle": 0,
             "phase": "", "phase_started": 0.0, "phase_cap": 0,
@@ -591,16 +554,6 @@ class Engine:
         self.act.set_dry_run(on)
         self.state["dry_run"] = self.dry_run
         self.emit("dry_run", value=self.dry_run)
-
-    def set_clock_state(self, running):
-        """Tell the toggle tracker what the clock is doing right now. Use
-        after starting or stopping the clock by hand mid-run."""
-        if self.sim is not None:
-            self.sim.sync_running_state(bool(running))
-            self.emit("log", text="clock state set to {} by the operator".format(
-                "RUNNING" if running else "paused"))
-            return True
-        return False
 
     def _init_sim(self):
         if SimController is None:
@@ -632,12 +585,9 @@ class Engine:
             return Path(self.session.dir) / "attachments"
         return (self.cfg.folder("out_folder") or Path(".")) / "attachments"
 
-    def prepare_attachments(self, requests, turn_marker=None, side=None):
+    def prepare_attachments(self, requests, turn_marker=None):
         """Turn BRIDGE_ATTACH requests into files queued for the next prompt.
-        requests: list of (kind, opts). Returns the number queued.
-
-        side: queue for that commander's next prompt only. In LLM vs LLM the
-        shared queue handed one side's map and log to the other side."""
+        requests: list of (kind, opts). Returns the number queued."""
         made = 0
         for kind, opts in requests or []:
             path, caption = None, ""
@@ -649,11 +599,10 @@ class Engine:
                         mc = int(self.cfg.get("cmo.aalog_max_chars", 24000))
                         if turn_marker:
                             path = logs.write_excerpt(self._attach_dir(), "aalog", mode="delta",
-                                                      marker=turn_marker, max_chars=mc,
-                                                      for_side=side)
+                                                      marker=turn_marker, max_chars=mc)
                         else:
                             path = logs.write_excerpt(self._attach_dir(), "aalog", mode="tail",
-                                                      lines=lines, max_chars=mc, for_side=side)
+                                                      lines=lines, max_chars=mc)
                         caption = "CMO after-action log excerpt"
                     else:
                         self.emit("log", text="AALOG requested but not found; set cmo.logs_folder",
@@ -699,10 +648,7 @@ class Engine:
             except Exception as ex:
                 self.emit("log", text="attachment {} failed: {}".format(kind, ex), level="warn")
             if path:
-                if side:
-                    self._pending_by_side.setdefault(side, []).append((Path(path), caption))
-                else:
-                    self._pending_attach.append((Path(path), caption))
+                self._pending_attach.append((Path(path), caption))
                 made += 1
                 self.emit("log", text="queued attachment: {} ({})".format(Path(path).name, caption))
         return made
@@ -746,18 +692,15 @@ class Engine:
         self._abort.clear()
         self._pause.clear()
         self._step.clear()
-        self._tab_lock = ""
-        self._tab_seen = ""
-        self._pending_attach = []
-        self._pending_by_side = {}
-        self._answers = []
-        self._popup_hold = False
-        self._popup_seen = None
-        self._last_reply_raw = ""
-        self.state["popup_pending"] = None
         self.session = Session(self.cfg, mode=mode, log=lambda m: self.emit("log", text=m))
         self.state.update({"running": True, "mode": mode, "cycle": 0,
                            "errors": 0, "retries": 0, "turn": 0})
+        # a new run is a new conversation: nothing counts as already supplied
+        if RetrievalPlanner:
+            self.rplan = RetrievalPlanner.from_cfg(self.cfg)
+        self._query_rounds = 0
+        self.state.pop("query_results", None)
+        self.state.update({"trail": [], "fail_streak": 0, "rag_level": 0, "query_rounds": 0})
         # The play/pause control is one toggle. CONN assumes the clock is
         # PAUSED when a run starts; if you started it by hand, use the
         # clock-state control on the Play tab before pressing Start.
@@ -776,7 +719,7 @@ class Engine:
         self.emit("log", text="payload route: limit {} chars, method {}, folder {}".format(
             self.cfg.get("io.paste_max_chars", 1500),
             self.cfg.get("io.attach_method", "ctrl_u"),
-            self.cfg.get("io.in_folder", "?")))
+            self.cfg.folder("in_folder") or "?"))
         migrated = getattr(self.cfg, "migrated", []) or []
         for m in migrated:
             self.emit("log", text="config migrated: " + m)
@@ -787,42 +730,15 @@ class Engine:
             target(params)
         except Aborted:
             self.emit("log", text="Aborted by user.", level="warn")
-            self._export_session_quietly()
-        except Halted as h:
-            self.state["notes"] = str(h)
-            self.emit("error", text="RUN HALTED: {}".format(h))
-            self.emit("halted", text=str(h))
-            if self.session:
-                try:
-                    self.emit("log", text=self.session.export())
-                except Exception:
-                    pass
         except Exception as ex:
-            import traceback
-            tb = traceback.format_exc()
-            self.emit("error", text="engine error: {}: {}".format(type(ex).__name__, ex))
-            self.emit("log", text="traceback:\n" + tb[-3000:])
-            self.emit("halted", text="CONN stopped on an internal error: {}: {}. The "
-                                     "traceback is in the log and the session folder."
-                      .format(type(ex).__name__, ex))
-            self._export_session_quietly()
+            self.emit("error", text="engine error: {}".format(ex))
         finally:
-            # a leftover abort flag made the next IKE or rebuild step raise
-            self._abort.clear()
-            self._pause.clear()
             self.state["running"] = False
             self.state["stage"] = "IDLE"
             self.state["phase"] = ""
             if self.session:
                 self.emit("log", text="Session folder: {}".format(self.session.dir))
             self.emit("stopped")
-
-    def _export_session_quietly(self):
-        if self.session:
-            try:
-                self.emit("log", text=self.session.export())
-            except Exception:
-                pass
 
     def request_pause(self, on=True):
         if on:
@@ -876,7 +792,6 @@ class Engine:
 
     def _wait(self, seconds, label):
         """Interruptible wait that keeps the phase timer live in the UI."""
-        self._checkpoint()
         seconds = int(max(0, seconds))
         self.state["phase"] = label
         self.state["phase_started"] = time.time()
@@ -923,10 +838,6 @@ class Engine:
             return False
         if not hwnd:
             return False
-        if hwnd == self._popup_seen and self.state.get("popup_pending") and not self._answers:
-            # already reported; ending every wait again would turn the reply
-            # wait and each poll into a tight loop while the box stays open
-            return False
         info = _popups.read_popup(hwnd) or {}
         if self._answers:
             choice = self._answers.pop(0)
@@ -947,7 +858,6 @@ class Engine:
         self.state["popup_pending"] = {"title": info.get("title", ""),
                                        "text": info.get("text", ""),
                                        "buttons": info.get("buttons", [])}
-        self._popup_seen = hwnd
         self._popup_hold = True
         self.emit("log", text="POPUP PENDING with no declared answer: {} [{}]".format(
             (info.get("text") or "")[:120], "/".join(info.get("buttons", []))), level="warn")
@@ -958,15 +868,13 @@ class Engine:
         if an answer is declared, then pause the clock the box released."""
         if not self.state.get("popup_pending"):
             return True
-        hwnd = _popups.find_popup(self.cfg.get("popup.title_regex", r"^Incoming message$"))
-        if not hwnd:
-            # answered or closed by hand since it was reported
-            self.state["popup_pending"] = None
-            self._popup_hold = False
-            self._popup_seen = None
-            return True
         if not self._answers:
             return False
+        hwnd = _popups.find_popup(self.cfg.get("popup.title_regex", r"^Incoming message$"))
+        if not hwnd:
+            self.state["popup_pending"] = None
+            self._popup_hold = False
+            return True
         key, click = self._popup_primitives()
         how = _popups.answer_popup(hwnd, self._answers.pop(0), cfg=self.cfg,
                                    log=lambda m: self.emit("log", text=m), key=key, click=click)
@@ -974,33 +882,38 @@ class Engine:
             return False
         self.state["popup_pending"] = None
         self._popup_hold = False
-        self._popup_seen = None
         if self.sim is not None:
             try:
-                time.sleep(num(self.cfg.get("popup.settle_seconds", 0.3), 0.3) + 0.5)
+                time.sleep(float(self.cfg.get("popup.settle_seconds", 0.3)) + 0.5)
                 self.sim.sync_running_state(True)
                 self.sim.pause()
             except Exception:
                 pass
         return True
 
-    # -- CMO / LLM primitives ------------------------------------
+    # -- CMO / LLM primitives ----------------------------------------
     def run_lua_in_cmo(self, code, label="lua"):
+        if self.cfg.get("safety.block_lua_subprocess", True):
+            sub = scan_lua_subprocess(code)
+            if sub:
+                self.emit("error", text="sub-process blocker refused the payload: " + ", ".join(sub))
+                self.state["notes"] = ("shell or sub-process call refused before injection: {}. "
+                                       "Remove it; CMO scripts must not start processes, delete "
+                                       "files or leave the game.".format(", ".join(sub)))
+                return False
         blocked = []
-        # the lock is for scripts written by the model during a play run;
-        # operator tools (IKE conversion, Rebuild) run outside a run and must
-        # not be refused because the header shows a play mode
         if self.cfg.get("safety.editor_lock_in_play_modes", True) and \
-                self.state.get("running") and \
                 self.state["mode"] in ("normal", "player_vs_llm", "llm_vs_llm", "pbem_h2h"):
             blocked = luacheck.scan_blocklist(code, self.cfg.get("safety.blocked_in_play", []))
         if blocked:
             self.emit("error", text="editor lock blocked: {}".format(", ".join(blocked)))
+            self.state["notes"] = "editor lock blocked in play mode: " + ", ".join(blocked)
             return False
         if self.cfg.get("safety.lua_syntax_check", True):
             ok, problems, stats = luacheck.check(code)
             if not ok:
                 self.emit("error", text="Lua check failed: {}".format("; ".join(problems)))
+                self.state["notes"] = "Lua syntax check failed: " + "; ".join(problems[:3])
                 return False
             self.emit("log", text="Lua check ok ({lines} lines, {functions} functions)".format(**stats))
         if self.cfg.get("safety.api_symbol_guard", True):
@@ -1010,6 +923,7 @@ class Engine:
                                       "expect a guarded fallback".format(w), level="warn")
             if not ok:
                 self.emit("error", text="API guard blocked injection: " + why)
+                self.state["notes"] = "API guard blocked injection: " + why
                 return False
         if self.cfg.get("safety.neutralize_console_suppression", True):
             code, n = neutralize_console_suppression(code)
@@ -1020,9 +934,7 @@ class Engine:
         self.state["last_lua"] = code
         self.emit("lua", text=code[:4000], stage=self.state["stage"])
         if self.session:
-            # play-mode scripts all ran under stage IDLE; name them by purpose
-            tag = self.state.get("stage", "LUA") if label in ("lua", "", None) else label
-            self.session.add_script(tag, code)
+            self.session.add_script(self.state.get("stage", "LUA"), code)
 
         # Wrap the payload in markers so the result pane can be read by
         # completion rather than by a fixed timer. With "Echo input script on
@@ -1042,100 +954,37 @@ class Engine:
             return True
 
         # step 2: paste into the console, step 3: run
-        # Every step must land. A console that was closed or minimized used
-        # to get the script pasted into whatever had focus, and the copy back
-        # then read that text as if CMO had run it.
-        self._restore_window("cmo_lua")
         self.emit("step", number=2, anchor="cmo_lua_input", text="paste into the Lua console")
-        if not self._must(self.act.clear_field("cmo_lua_input", "step 2 Lua console input"),
-                           "The CMO Lua console input (cmo_lua_input) could not be clicked. The "
-                          "console is closed, minimized behind something, or not found. Open "
-                         "the Lua console, check Calibration, then press Start."):
-            return False
-        if not self._must(self.act.paste_text(payload, "lua"),
-                          "Pasting the script into the CMO Lua console failed. Check the "
-                          "clipboard is not locked by another program, then press Start."):
-            return False
+        self.act.clear_field("cmo_lua_input", "step 2 Lua console input")
+        self.act.paste_text(payload, "lua")
         self.emit("step", number=3, anchor="cmo_execute", text="run")
-        if not self._must(self.act.click("cmo_execute", "step 3 RUN"),
-                          "The CMO Lua console Run button (cmo_execute) could not be clicked. "
-                          "Check the console is open and not covered, then press Start."):
-            return False
-        time.sleep(num(self.cfg.get("timing.cmo_popup_wait_seconds", 1.5), 1.5))
-        if self.resolver.has("cmo_popup_ok"):
-            self.act.click("cmo_popup_ok", "CMO popup OK")
+        self.act.click("cmo_execute", "step 3 RUN")
         return True
 
-    def _must(self, ok, message):
-        """A step that has to land. Live, a miss stops the run with the
-        message. In dry run nothing is clicked anyway, so the miss is only
-        reported and the rehearsal goes on."""
-        if ok:
-            return True
-        if self.dry_run:
-            self.emit("log", text="DRY RUN: a live run would stop here: " + message,
-                      level="warn")
-            return True
-        raise Halted(message)
-
-    def _restore_window(self, key):
-        """A minimized target window does not resolve. Restore it without
-        focus so its anchors work again."""
-        if self.dry_run:
-            return False
-        try:
-            return bool(self.wm.restore_if_minimized(key))
-        except Exception:
-            return False
-
-    def read_cmo_output(self, wait_for_marker=True, after_end=False, timeout=None):
+    def read_cmo_output(self, wait_for_marker=True):
         """Step 4: read the result pane.
 
         When markers are in use the pane is re-read until the END marker for
         the run just injected appears, then only the slice between the two
         markers is returned. That removes the guesswork a fixed wait needs,
         and it works whether or not the console echoes the input script.
-
-        A Lua error stops the script before its END print. When BEGIN is in
-        the pane and two reads in a row match without END, the run is over:
-        what follows BEGIN is returned (the error text) instead of waiting
-        out the timeout and then returning the whole pane, stale lines from
-        earlier runs included.
-
-        after_end=True returns only what was printed after the last run's
-        END marker: the post-run read after a test window.
         """
         use_markers = bool(self.cfg.get("bridge.use_run_markers", True)) and \
             wait_for_marker and self._last_token and not self.dry_run
         self.emit("step", number=4, anchor="cmo_output_area", text="read the result pane")
-        self._restore_window("cmo_lua")
 
         text = ""
-        if use_markers and after_end:
-            text = self.act.copy_region("cmo_output_area", "CMO output")
-            text = text_after_end_marker(text, self._last_token)
-        elif use_markers:
-            timeout = int(num(timeout if timeout is not None else
-                              self.cfg.get("timing.cmo_output_timeout_seconds", 90), 90))
-            poll = num(self.cfg.get("timing.cmo_output_poll_seconds", 2.0), 2.0)
-            begin_mark = "CONN_BEGIN:" + self._last_token
+        if use_markers:
+            timeout = int(self.cfg.get("timing.cmo_output_timeout_seconds", 90))
+            poll = float(self.cfg.get("timing.cmo_output_poll_seconds", 2.0))
             end_mark = "CONN_END:" + self._last_token
             deadline = time.time() + timeout
             self.state["phase"] = "Waiting for the run to finish"
-            prev, stalled = None, 0
             while time.time() < deadline:
                 self._checkpoint()
                 text = self.act.copy_region("cmo_output_area", "CMO output")
                 if end_mark in (text or ""):
                     break
-                if begin_mark in (text or ""):
-                    stalled = stalled + 1 if text == prev else 0
-                    if stalled >= 2:
-                        self.emit("log", text="run printed BEGIN but never END: the script "
-                                              "stopped early, most likely on a Lua error",
-                                  level="warn")
-                        break
-                prev = text
                 self.emit("tick", label="Waiting for the run to finish",
                           remaining=int(deadline - time.time()), cap=timeout)
                 time.sleep(poll)
@@ -1150,20 +999,11 @@ class Engine:
         else:
             text = self.act.copy_region("cmo_output_area", "CMO output")
 
-        if after_end:
-            # nothing new is a normal answer here, not a failure
-            return (text or "").strip()
         if not (text or "").strip():
             text = "[no output captured]"
         if self.cfg.get("safety.api_learn_from_dumps", True) and \
                 ("--- GLOBALS ---" in text or "GLOBAL_COUNT:" in text):
-            # only dump lines; an error line such as "attempt to call a nil
-            # value (global 'ScenEdit_GetUnits')" names a symbol that does NOT
-            # exist and must never be learned as one that does
-            clean = "\n".join(l for l in text.splitlines()
-                              if not re.search(r"nil|error|attempt|not found|unknown",
-                                               l, re.I))
-            new_syms = self.guard.learn_from_text(clean)
+            new_syms = self.guard.learn_from_text(text)
             if new_syms:
                 self.emit("log", text="API guard learned {} symbols from the "
                                       "environment dump".format(len(new_syms)))
@@ -1179,22 +1019,14 @@ class Engine:
         "attachment as this cycle's prompt and answer under its output contract: "
         "first executable Lua code block only, ending with the state line.")
 
-    def submit_to_llm(self, prompt, wait_label="LLM output", side=None):
+    def submit_to_llm(self, prompt, wait_label="LLM output"):
         limit = int(self.cfg.get("io.paste_max_chars", 52000))
-        self._guard_llm_tab("before pasting the prompt")
-        self._restore_window("llm")
         self.emit("step", number=5, anchor="llm_input", text="paste the output back")
-        self._must(self.act.clear_field("llm_input", "step 5 LLM input"),
-                   "The LLM input box (llm_input) could not be clicked. The browser "
-                   "window is closed, minimized or covered. Bring the LLM chat to the "
-                   "front, check Calibration, then press Start.")
+        self.act.clear_field("llm_input", "step 5 LLM input")
         # queued attachments (AALog excerpts, map screenshots, crash logs)
         # go up first, each named in the prompt so the model knows what it has
         sent = []
-        queued = list(self._pending_attach)
-        if side:
-            queued += self._pending_by_side.pop(side, [])
-        for path, caption in queued:
+        for path, caption in list(self._pending_attach):
             try:
                 if self.act.attach_file(path, "llm_input"):
                     sent.append("{} = {}".format(path.name, caption))
@@ -1217,6 +1049,7 @@ class Engine:
                 pointer = self.ATTACH_POINTER.format(name=Path(str(path)).name)
                 self.act.click("llm_input", "step 5 LLM input")
                 self.act.paste_text(pointer, "attach pointer")
+                self.agent_guard.remember_paste(pointer, prompt)
             else:
                 self.emit("log", text="attach unavailable, chunk-pasting the "
                                       "prompt instead", level="warn")
@@ -1225,6 +1058,8 @@ class Engine:
                                            chunk=max(1, limit - margin))
         else:
             self.act.paste_text(prompt, "prompt")
+        if len(prompt or "") <= limit or not self.agent_guard.last_pasted:
+            self.agent_guard.remember_paste(prompt)
         self.emit("step", number=6, anchor="llm_submit", text="submit")
         if self.resolver.has("llm_submit"):
             self.act.click("llm_submit", "step 6 LLM submit")
@@ -1233,214 +1068,68 @@ class Engine:
         self._last_prompt = prompt
         if self.session:
             self.session.add_transcript("Prompt to LLM", prompt)
-        # A short first wait only. copy_llm_code then polls the reply and
-        # moves on as soon as it is complete, up to llm_output_wait_seconds.
-        self._wait(self._reply_min_wait(), wait_label)
-
-    # -- reply timing and the LLM tab guard -----------------------
-    def _reply_cap(self):
-        """Longest wait for one reply. Never shorter than the first wait."""
-        try:
-            return max(0, int(float(self.cfg.get("timing.llm_output_wait_seconds", 300))))
-        except (TypeError, ValueError):
-            return 300
-
-    def _reply_min_wait(self):
-        try:
-            m = int(float(self.cfg.get("timing.llm_min_wait_seconds", 15)))
-        except (TypeError, ValueError):
-            m = 15
-        return max(0, min(m, self._reply_cap()))
-
-    def _reply_poll(self):
-        try:
-            return max(0, int(float(self.cfg.get("timing.llm_reply_poll_seconds", 8))))
-        except (TypeError, ValueError):
-            return 8
-
-    def _llm_tab_title(self):
-        """Title of the window under the LLM input anchor: the window a
-        paste would actually land in."""
-        try:
-            pt = self.resolver.resolve("llm_input")
-        except Exception:
-            pt = None
-        if not pt:
-            return ""
-        try:
-            return _winmgr.window_title_at(pt[0], pt[1]) or ""
-        except Exception:
-            return ""
-
-    def _guard_llm_tab(self, when):
-        """Refuse to paste into the wrong conversation.
-
-        bridge.llm_title_must_contain: when set, the tab under the input
-        anchor must contain it. bridge.lock_llm_tab: after the first good
-        reply the conversation title is remembered, and a different title
-        later stops the run.
-        """
-        if self.dry_run:
-            return True
-        title = normalize_tab_title(self._llm_tab_title())
-        if not title:
-            return True            # cannot read it on this platform; do not block
-        if title != self._tab_seen:
-            self.emit("log", text="LLM tab under the input: '{}'".format(title))
-            self._tab_seen = title
-        must = str(self.cfg.get("bridge.llm_title_must_contain", "") or "").strip()
-        if must and must.lower() not in title.lower():
-            raise Halted(
-                "Stopped {}: the LLM tab in front is '{}', which does not contain "
-                "'{}'. Bring the right chat to the front (or change 'LLM tab must "
-                "contain' in Settings) and press Start again.".format(when, title, must))
-        lock = self._tab_lock
-        if (lock and self.cfg.get("bridge.lock_llm_tab", True)
-                and title != lock and not GENERIC_TAB_RE.match(title)):
-            raise Halted(
-                "Stopped {}: the LLM tab changed from '{}' to '{}'. Nothing was "
-                "pasted, so no prompt went into the wrong chat. Bring '{}' back to the "
-                "front and press Start, or untick 'Stop if the LLM tab changes' in "
-                "Settings.".format(when, lock, title, lock))
-        return True
-
-    def _lock_llm_tab(self):
-        if self.dry_run or self._tab_lock or not self.cfg.get("bridge.lock_llm_tab", True):
-            return
-        title = normalize_tab_title(self._llm_tab_title())
-        if title and not GENERIC_TAB_RE.match(title):
-            self._tab_lock = title
-            self.emit("log", text="LLM tab locked to '{}' for this run".format(title))
+        self._wait(int(self.cfg.get("timing.llm_output_wait_seconds", 60)), wait_label)
 
     def copy_llm_code(self):
-        """Wait for the reply to finish, then get its Lua back.
+        """Get the reply's Lua back, and refuse anything that is not it.
 
-        The reply is polled: copy, check, wait, copy again. A copy counts as
-        finished when it is valid Lua and either carries the state line
-        (NEXT_RECOMMENDED_STATE, BRIDGE_DONE or BRIDGE_HALT) or matches the
-        previous copy exactly. An empty clipboard while polling only means
-        the reply is not there yet; it never triggers a reprint.
-
-        When the wait runs out:
-          - nothing was ever copied: the run HALTS. A reprint cannot fix a
-            copy anchor that lands on nothing, or a chat that never answered.
-          - the copy is the prompt, not the reply: the run HALTS for the
-            same reason.
-          - the copy is there but broken (syntax, no Lua, unknown symbol):
-            a reprint is requested, at most timing.llm_max_reprints times
-            (default 2). After that the run HALTS with the last reason.
+        A copy is rejected when it is empty, when it carries the bridge
+        contract header (meaning the prompt was copied back instead of the
+        reply), when it repeats the prompt just sent, or when it fails the
+        syntax check. Each rejection asks for a reprint and tries again
+        rather than ending the run.
         """
-        if self.dry_run:
-            self._checkpoint()
-            stub = ("-- DRY RUN stub reply\nprint('CONN dry run')\n"
-                    "print('NEXT_RECOMMENDED_STATE: {}')\n".format(
-                        LINEAR.get(self.state["stage"], "EVALUATE")))
-            self.emit("log", text="DRY RUN: substituting a stub LLM reply")
-            return stub, stub
-
+        attempts = int(self.cfg.get("timing.llm_copy_retry_attempts", 4))
         method = str(self.cfg.get("bridge.copy_method", "button")).lower()
-        max_reprints = max(0, int(self.cfg.get("timing.llm_max_reprints", 2)))
-        reprints = 0
+        for i in range(attempts):
+            self._checkpoint()
+            if self.dry_run:
+                stub = ("-- DRY RUN stub reply\nprint('CONN dry run')\n"
+                        "print('NEXT_RECOMMENDED_STATE: {}')\n".format(
+                            LINEAR.get(self.state["stage"], "EVALUATE")))
+                self.emit("log", text="DRY RUN: substituting a stub LLM reply")
+                return stub, stub
 
-        def one_copy():
             self.emit("step", number=1, anchor="llm_code_copy", text="copy the reply")
             self.act.scroll_to_reply("llm_code_copy", label="LLM reply")
             if method == "button":
-                return self.act.copy_button("llm_code_copy", "LLM reply")
-            return self.act.copy_region("llm_code_copy", "LLM reply")
+                raw = self.act.copy_button("llm_code_copy", "LLM reply")
+            else:
+                raw = self.act.copy_region("llm_code_copy", "LLM reply")
 
-        while True:
-            cap = self._reply_cap()
-            poll = self._reply_poll()
-            deadline = time.time() + cap
-            prev_raw, last_raw, last_why, last_code = None, "", "empty clipboard", ""
-            polls, last_note = 0, ""
-            while True:
-                self._checkpoint()
-                raw = one_copy() or ""
-                polls += 1
+            code, why = self._validate_copy(raw)
+            if not code and why == "empty clipboard":
+                # a moving copy control is the usual cause: scroll once more
+                # and retry the click before spending a whole reprint cycle
+                self.emit("log", text="empty clipboard, re-scrolling and "
+                                      "retrying the copy click", level="warn")
+                self.act.scroll_to_reply("llm_code_copy", label="LLM reply")
+                if method == "button":
+                    raw = self.act.copy_button("llm_code_copy", "LLM reply")
+                else:
+                    raw = self.act.copy_region("llm_code_copy", "LLM reply")
                 code, why = self._validate_copy(raw)
-                if code and self._last_reply_raw and raw == self._last_reply_raw:
-                    # the anchor is still on the previous reply's code block:
-                    # the new one has not rendered yet (or the prompt never
-                    # went). Injecting it would rerun the last script.
-                    code, why = "", "same as the previous reply (the new one is not there yet)"
-                # the state line is printed once at the END, so it only counts
-                # as "finished" when it sits in the tail of the code
-                if code and (REPLY_COMPLETE_RE.search(code[-800:]) or raw == prev_raw):
-                    self.emit("log", text="copied {} chars from LLM ({} chars of Lua)"
-                              .format(len(raw), len(code)))
-                    if self.session:
-                        self.session.add_transcript("LLM reply", raw[:8000])
-                    self._lock_llm_tab()
-                    self._last_reply_raw = raw
-                    return code, raw
-                if raw.strip():
-                    last_raw, last_why = raw, why
-                    if code:
-                        last_code = code
-                prev_raw = raw if raw.strip() else prev_raw
-                if time.time() >= deadline:
-                    break
-                remain = int(max(0, deadline - time.time()))
-                self.state["phase"] = "Waiting for LLM's reply"
-                note = why if raw.strip() else "nothing to copy yet"
-                if polls == 1 or polls % 4 == 0 or note != last_note:
-                    self.emit("log", text="reply not complete yet ({}); checking every {}s, "
-                              "{}s left".format(note, poll, remain))
-                last_note = note
-                self._wait(min(poll, remain), "Waiting for LLM's reply")
-
-            # the wait ran out
-            if last_code:
-                # valid Lua that never showed the state line or settled:
-                # take it rather than burn a reprint on a working script
-                self.emit("log", text="reply never showed the state line; using the "
-                                      "last valid copy ({} chars of Lua)".format(len(last_code)),
-                          level="warn")
+            if code:
+                self.emit("log", text="copied {} chars from the LLM ({} chars of Lua)".format(
+                    len(raw), len(code)))
                 if self.session:
-                    self.session.add_transcript("LLM reply", last_raw[:8000])
-                self._lock_llm_tab()
-                self._last_reply_raw = last_raw
-                return last_code, last_raw
+                    self.session.add_transcript("LLM reply", raw[:8000])
+                return code, raw
+
             self.state["retries"] += 1
-            if not last_raw.strip():
-                self.state["notes"] = "no reply could be copied"
-                raise Halted(
-                    "Nothing could be copied from LLM's reply after {}s ({} tries). "
-                    "Either the reply never arrived or the copy anchor "
-                    "(llm_code_copy) is not on the code block's Copy button. Check "
-                    "that the right LLM chat is in front and answered, re-mark the "
-                    "anchor if needed, then press Start.".format(cap, polls))
-            if "previous reply" in last_why:
-                self.state["notes"] = "last copy rejected: " + last_why
-                raise Halted(
-                    "After {}s the copy still returns LLM's previous reply. Either LLM "
-                    "did not answer the last prompt or the reply has no code block at the "
-                    "copy anchor. Check the LLM chat, then press Start.".format(cap))
-            if "prompt" in last_why:
-                self.state["notes"] = "last copy rejected: " + last_why
-                raise Halted(
-                    "The copy picked up the prompt instead of LLM's reply ({}). The "
-                    "reply has no code block where the copy anchor points, or LLM did "
-                    "not answer. Check the LLM chat, then press Start.".format(last_why))
-            self.state["notes"] = "last copy rejected: " + last_why
-            if reprints >= max_reprints:
-                raise Halted(
-                    "LLM's reply was rejected {} time(s) in a row: {}. Stopped instead "
-                    "of asking for more reprints. Check the LLM chat, then press "
-                    "Start.".format(reprints + 1, last_why))
-            reprints += 1
-            self.emit("log", text="copy rejected ({}), reprint {} of {}".format(
-                last_why, reprints, max_reprints), level="warn")
-            self._request_reprint(last_why)
+            self.state["notes"] = "last copy rejected: " + why
+            self.emit("log", text="copy rejected ({}), retry {} of {}".format(
+                why, i + 1, attempts), level="warn")
+            self._request_reprint(why)
+        return "", ""
 
     def _validate_copy(self, raw):
         """Return (code, reason). code is empty when the copy is unusable."""
         if not raw or not raw.strip():
             return "", "empty clipboard"
         head = raw[:4000].upper()
-        if "MODE:CMO_LUA_LLM_BRIDGE" in head or "CURRENT_CYCLE_AND_TASK" in head:
+        if re.search(r"MODE:CMO_LUA_\w*BRIDGE", head) or "CURRENT_CYCLE_AND_TASK" in head \
+                or "## RETRIEVED CMO CONTEXT" in head or "## QUERY RESULTS" in head:
             return "", "copied the prompt, not the reply"
         if self._last_prompt:
             a = "".join(raw.split())[:400]
@@ -1450,19 +1139,29 @@ class Engine:
         code = extract_lua_block(raw)
         if not code.strip():
             return "", "no Lua found in the copy"
+        # a block of BRIDGE_QUERY lines and comments is a valid reply: the
+        # bridge answers it without running anything in CMO
+        if parse_queries(code) and not has_executable_lua(strip_query_lines(code)):
+            return code, ""
+        check = strip_query_lines(code) if parse_queries(code) else code
         # prose passes a bracket-balance check trivially, so require it to
         # actually look like Lua before anything is injected
-        if "(" not in code or not re.search(
+        if "(" not in check or not re.search(
                 r"\b(local|function|print|pcall|return|for|while|if|"
-                r"ScenEdit_\w+|VP_\w+|Tool_\w+|AGENT_\w+)\b", code):
+                r"ScenEdit_\w+|VP_\w+|Tool_\w+|AGENT_\w+)\b", check):
             return "", "copy does not look like Lua"
-        ok, problems, _stats = luacheck.check(code)
+        ok, problems, _stats = luacheck.check(check)
         if not ok:
             return "", "syntax: " + "; ".join(problems[:2])
         if self.cfg.get("safety.api_symbol_guard", True):
-            gok, why, _warns = self.guard.check(code)
+            gok, why, _warns = self.guard.check(check)
             if not gok:
                 return "", why
+        if self.cfg.get("safety.block_lua_subprocess", True):
+            sub = scan_lua_subprocess(check)
+            if sub:
+                return "", ("shell or sub-process call refused: {}. A CMO script must not start "
+                            "processes, delete files or leave the game".format(", ".join(sub)))
         return code, ""
 
     def _request_reprint(self, why=""):
@@ -1470,90 +1169,266 @@ class Engine:
         if why and "unknown CMO symbols" in why:
             detail = (" It was rejected locally: {}. Correct those calls using only "
                       "symbols from the retrieved context.".format(why))
-        self._guard_llm_tab("before pasting a reprint request")
-        self._must(self.act.clear_field("llm_input", "LLM input"),
-                   "The LLM input box (llm_input) could not be clicked for a reprint "
-                   "request. Bring the LLM chat to the front, then press Start.")
-        # Kept short on purpose. The full instruction block made this 3,700
-        # characters, over the paste limit, and the browser turned it into an
-        # attachment chip that arrived empty. The contract is already in the
-        # chat; CURRENT_CYCLE_AND_TASK stays so an echo is still recognised.
-        why_short = (why or "")[:300]
-        text = ("CURRENT_CYCLE_AND_TASK:\nThe previous code block did not transfer cleanly"
-                "{}.{} Reprint the corrected Lua code block, complete and unabridged, as one "
-                "fenced lua block and nothing else. Keep the print of "
-                "NEXT_RECOMMENDED_STATE as its last line.".format(
-                    " ({})".format(why_short) if why_short else "", detail[:600]))
-        limit = int(num(self.cfg.get("io.paste_max_chars", 1500), 1500))
-        self.act.paste_text(text[:max(200, limit - 20)], "reprint")
+            near = self._nearest_symbols(why)
+            if near:
+                detail += " Nearest known symbols: {}. If unsure, reply with only " \
+                          "'-- BRIDGE_QUERY: API <symbol>' lines first.".format(near)
+        self.act.clear_field("llm_input", "LLM input")
+        self.agent_guard.remember_paste(BRIDGE_INSTRUCTION, self._last_prompt)
+        self.act.paste_text(
+            BRIDGE_INSTRUCTION +
+            "\n\nCURRENT_CYCLE_AND_TASK:\nThe previous code block did not transfer "
+            "cleanly.{} Reprint the corrected Lua code block, complete and unabridged, "
+            "as one fenced block and nothing else.".format(detail),
+            "reprint")
         if self.resolver.has("llm_submit"):
             self.act.click("llm_submit", "LLM submit")
         else:
             self.act.hotkey(*tuple(self.cfg.get("hotkeys.llm_submit", ["enter"])))
-        self._wait(self._reply_min_wait(), "LLM reprint")
+        self._wait(int(self.cfg.get("timing.llm_reprint_wait_seconds", 60)),
+                   "LLM reprint")
 
-    def build_prompt(self, task, retrieve_for=None):
+    # -- agent guard ----------------------------------------------------
+    def _guard_folder(self):
+        if self.session and getattr(self.session, "dir", None):
+            return Path(self.session.dir)
+        return self.cfg.folder("out_folder") or Path(".")
+
+    def agent_guard_check(self, code):
+        """Evidence lines when the LLM's latest reply shows agent or
+        sub-process use on its side; [] when clean, skipped or unreadable."""
+        g = self.agent_guard
+        if not g.enabled or self.dry_run or not self.resolver.has("llm_code_copy"):
+            return []
+        ok, page = self._safe("agent guard page copy", self.act.copy_region,
+                              "llm_code_copy", "LLM page (agent guard)")
+        if not ok:
+            return []
+        region = g.region(page, code, BRIDGE_INSTRUCTION)
+        if region is None:
+            self.emit("log", text="agent guard: reply not located on the page; check skipped")
+            return []
+        cycle = self.state.get("cycle", 0)
+        g.save_region(self._guard_folder(), cycle, region)
+        evidence = g.scan(region)
+        self.emit("log", text="agent guard: " + ("SIGNS OF LLM-SIDE AGENT OR SUB-PROCESS USE"
+                                                 if evidence else "clean"),
+                  level="warn" if evidence else "info")
+        return evidence
+
+    def agent_guard_stop(self, evidence):
+        """Do not run the block; tell the LLM why; warn the operator; stop."""
+        cycle = self.state.get("cycle", 0)
+        rec = self.agent_guard.record_stop(self._guard_folder(), cycle, evidence, "")
+        note = self.agent_guard.note(evidence)
+        self.state["notes"] = "agent guard stop: " + (evidence[0] if evidence else "")
+        try:
+            self.act.clear_field("llm_input", "LLM input")
+            self.act.paste_text(note, "agent guard note")
+            if self.resolver.has("llm_submit"):
+                self.act.click("llm_submit", "LLM submit")
+            else:
+                self.act.hotkey(*tuple(self.cfg.get("hotkeys.llm_submit", ["enter"])))
+        except Aborted:
+            raise
+        except Exception as ex:
+            self.emit("log", text="agent guard note not sent: {}".format(ex), level="warn")
+        if self.session:
+            self.session.add_transcript("Agent guard stop note", note)
+        self.emit("error", text="AGENT GUARD: the LLM's latest reply showed agent or "
+                                "sub-process use on its side; the code block was NOT run")
+        for e in evidence:
+            self.emit("log", text="  agent guard evidence: " + e, level="warn")
+        self.emit("agent_guard", evidence=list(evidence), cycle=cycle,
+                  region_file=str(self._guard_folder() / "agent_guard_last_region.txt"))
+        return rec
+
+    def _db_label(self):
+        try:
+            return self.rag.dbx.label
+        except Exception:
+            return "DB3000"
+
+    def _nearest_symbols(self, why):
+        rag = self.rag
+        if not rag or not getattr(rag, "api", None) or not rag.api.ok:
+            return ""
+        names = re.findall(r"\b[A-Z][A-Za-z]+_[A-Za-z0-9_]+\b", why or "")
+        out = []
+        for n in names[:3]:
+            near = rag.api.nearest(n, 3)
+            if near:
+                out.append("{} -> {}".format(n, ", ".join(near)))
+        return "; ".join(out)
+
+    @staticmethod
+    def _retrieval_text(text):
+        """The retrieval query without the bridge's own instructions. Stage
+        boilerplate ('The previous script failed. Diagnose it against the
+        retrieved context ...') and BRIDGE_NOTE lines match every lesson that
+        mentions a failure; the request, the output and the error are what
+        should drive the match."""
+        t = text or ""
+        for v in STAGE_TASKS.values():
+            head = v.split("{")[0].strip()
+            if head and head in t:
+                t = t.replace(head, " ")
+        t = re.sub(r"(?m)^BRIDGE_NOTE:.*$", " ", t)
+        t = re.sub(r"(?m)^(PLAYTEST RUN IN PROGRESS:.*|CYCLE: \d+)$", " ", t)
+        t = re.sub(r"\b(FAILURE_OUTPUT|PREVIOUS_STAGE_OUTPUT) \(CMO console\):", " ", t)
+        return t
+
+    def build_prompt(self, task, retrieve_for=None, retrieval=True, focus=None):
+        """Contract + grounding + the task.
+
+        retrieval=False skips the automatic library block (query rounds
+        already carry exactly what was asked for). focus names API symbols
+        whose exact reference should lead the grounding.
+        """
         ok, rag = self._safe("RAG init", self._ensure_rag)
         rag = rag if ok else None
         context = ""
-        if rag:
+        if rag and retrieval:
             try:
                 # Retrieve on the task AND on what just happened. A lesson
                 # about "the swarm did not attack" only surfaces if the
                 # query mentions the symptom, and the symptom lives in the
                 # last output, not in the task text.
-                q = retrieve_for or task
+                q = self._retrieval_text(retrieve_for or task)
+                req = (self.state.get("request") or "")[:400]
+                if req and req not in q:
+                    q = req + "\n" + q
                 tail = (self.state.get("last_output") or "")[-1500:]
                 notes = self.state.get("notes") or ""
                 if tail or notes:
                     q = q + "\n" + notes + "\n" + tail
-                context = rag.retrieve_context(
-                    q,
-                    k_recipes=int(num(self.cfg.get("bridge.rag_recipes", 5), 5)),
-                    k_docs=int(num(self.cfg.get("bridge.rag_docs", 3), 3)),
-                    k_lessons=int(num(self.cfg.get("bridge.rag_lessons", 4), 4)),
-                    max_chars=int(num(self.cfg.get("bridge.rag_max_chars", 7000), 7000)))
+                cycle = int(self.state.get("cycle", 0) or 0)
+                plan = self.rplan.plan(cycle) if self.rplan else None
+                syms = list(focus or [])
+                for x in error_symbols(("ERROR: " + notes if notes else "") + "\n" + tail)[0]:
+                    if x not in syms:
+                        syms.append(x)
+                if hasattr(rag, "retrieve"):
+                    context, meta = rag.retrieve(
+                        q,
+                        k_recipes=int(self.cfg.get("bridge.rag_recipes", 5)),
+                        k_docs=int(self.cfg.get("bridge.rag_docs", 3)),
+                        k_lessons=int(self.cfg.get("bridge.rag_lessons", 4)),
+                        max_chars=int(self.cfg.get("bridge.rag_max_chars", 7000)),
+                        plan=plan, planner=self.rplan, cycle=cycle, focus_symbols=syms)
+                    if self.rplan:
+                        self.rplan.note_supplied(meta.get("ids", []), cycle)
+                    self.state["supplied_lessons"] = meta.get("lesson_ids", [])
+                    self.state["rag_level"] = meta.get("level", 0)
+                    if meta.get("level"):
+                        self.emit("log", text="retrieval level {} after {} failing cycle(s): "
+                                              "new material, {} item(s) not resent".format(
+                                                  meta["level"], plan.get("streak", 0) if plan else 0,
+                                                  meta.get("skipped", 0)), level="warn")
+                else:
+                    context = rag.retrieve_context(
+                        q,
+                        k_recipes=int(self.cfg.get("bridge.rag_recipes", 5)),
+                        k_docs=int(self.cfg.get("bridge.rag_docs", 3)),
+                        k_lessons=int(self.cfg.get("bridge.rag_lessons", 4)),
+                        max_chars=int(self.cfg.get("bridge.rag_max_chars", 7000)))
                 hits = re.findall(r"^#+\s*(.+)$", context or "", re.MULTILINE)[:8]
                 self.state["rag_hits"] = hits
-                self.emit("rag", hits=hits)
+                self.emit("rag", hits=hits, level=self.state.get("rag_level", 0))
             except Exception as ex:
                 self.emit("log", text="RAG retrieve failed: {}".format(ex), level="warn")
-        # These ride along whether or not the RAG is available. They used to
-        # sit inside the RAG block, so a missing index also dropped the
-        # popup notice and the lookup answers the model had asked for.
-        warns = self.state.get("dbid_warnings") or []
-        if warns:
-            context += ("\n\n### DBID VALIDATION (v515 catalog, non-blocking)\n"
-                        + "\n".join("- " + w for w in warns[:12]))
-        rows = self.state.pop("lookup_results", None)
-        if rows:
-            context += ("\n\n### DB LOOKUP RESULTS (DB3000 v515)\n"
-                        + "\n".join("- " + r for r in rows[:40]))
-        pp = self.state.get("popup_pending")
-        if pp:
-            context += ("\n\n### POPUP PENDING (the clock is stopped and the console is blocked)\n"
-                        "TITLE: {}\nTEXT: {}\nBUTTONS: {}\n"
-                        "Put the line -- BRIDGE_ANSWER: <button> at the top INSIDE your Lua "
-                        "code block. Only the code block is copied back, so an answer "
-                        "written outside it is never seen.".format(
-                            pp.get("title", ""), pp.get("text", ""),
-                            " / ".join(pp.get("buttons", []))))
+        extra = []
+        try:
+            warns = self.state.get("dbid_warnings") or []
+            if warns:
+                extra.append("### DBID VALIDATION ({} catalog, non-blocking)\n".format(self._db_label())
+                             + "\n".join("- " + w for w in warns[:12]))
+            qr = self.state.pop("query_results", None)
+            if qr:
+                extra.append(qr)
+            rows = self.state.pop("lookup_results", None)
+            if rows:
+                extra.append("### DB LOOKUP RESULTS ({})\n".format(self._db_label())
+                             + "\n".join("- " + r for r in rows))
+            pp = self.state.get("popup_pending")
+            if pp:
+                extra.append("### POPUP PENDING (the clock is stopped and the console is blocked)\n"
+                             "TITLE: {}\nTEXT: {}\nBUTTONS: {}\n"
+                             "Print BRIDGE_ANSWER: <button> as the FIRST line of your reply.".format(
+                                 pp.get("title", ""), pp.get("text", ""), " / ".join(pp.get("buttons", []))))
+        except Exception as ex:
+            self.emit("log", text="prompt extras failed: {}".format(ex), level="warn")
+        if extra:
+            context = (context + "\n\n" if context else "") + "\n\n".join(extra)
+        self._last_task = task
         return BRIDGE_INSTRUCTION + "\n\n" + context + "\n\nCURRENT_CYCLE_AND_TASK:\n" + task
 
+    # -- on-demand library queries -----------------------------------
+    def answer_queries(self, queries, profile="design", side=None):
+        """Answer BRIDGE_QUERY lines from the local library. Returns text."""
+        ok, rag = self._safe("RAG init", self._ensure_rag)
+        if not (ok and rag) or not hasattr(rag, "answer_queries"):
+            return ""
+        cycle = int(self.state.get("cycle", 0) or 0)
+        ok, res = self._safe("library query", rag.answer_queries, queries,
+                             planner=self.rplan, cycle=cycle, profile=profile, side=side,
+                             page_size=int(self.cfg.get("bridge.query_page_size", 40)),
+                             inventory_limit=int(self.cfg.get("bridge.query_inventory_limit", 3)))
+        if not (ok and res):
+            return ""
+        text, meta = res
+        self.emit("log", text="library query: {} answered{}".format(
+            meta.get("answered", 0),
+            ", {} repeat(s) pointed back".format(meta["repeats"]) if meta.get("repeats") else ""))
+        self.emit("rag_query", kinds=meta.get("kinds", {}),
+                  queries=[q.get("raw", "") for q in queries][:6])
+        if self.session:
+            self.session.add_transcript("Library query results", text[:8000])
+        return text
+
+    def query_round(self, queries, stage, cycle):
+        """A reply that held only BRIDGE_QUERY lines: answer it and ask again,
+        with no CMO run. Returns False once the round budget is spent."""
+        cap = int(self.cfg.get("bridge.max_query_rounds", 4))
+        self._query_rounds += 1
+        self.state["query_rounds"] = self._query_rounds
+        answers = self.answer_queries(queries)
+        last = self._query_rounds >= cap
+        head = ("QUERY ROUND {n} of {cap} for STAGE {st} (cycle {c}). Nothing ran in CMO. "
+                .format(n=self._query_rounds, cap=cap, st=stage, c=cycle))
+        if last:
+            head += ("The query budget for this cycle is spent: reply now with the "
+                     "executable Lua for the stage, using the answers below.")
+        else:
+            head += ("Use the answers to write the executable Lua for the stage, or ask "
+                     "further BRIDGE_QUERY lines if something is still missing.")
+        reminder = (self._last_task or "").split("\n\nCYCLE:")[0][:1800]
+        task = head + "\n\n" + (answers or "(no answer was produced)") + \
+            "\n\nTHE STAGE TASK (unchanged; the console output it refers to is in the " \
+            "previous prompt):\n" + reminder
+        self.emit("log", text="query-only reply: round {} of {}, no CMO run".format(
+            self._query_rounds, cap))
+        keep_task = self._last_task
+        self._safe("submit", self.submit_to_llm, self.build_prompt(task, retrieval=False))
+        self._last_task = keep_task
+        return not last
+
     # -- sim control ------------------------------------------------
-    def _safe(self, label, fn, *args, **kw):
+    def _safe(self, what, fn, /, *args, **kw):
         """Run something that touches the screen, the model or the disk.
 
         Returns (ok, value). Aborts still propagate; everything else becomes
-        a logged failure so one bad step cannot end a run.
+        a logged failure so one bad step cannot end a run. The step name is
+        positional only, so a label= keyword reaches fn (the AUDIT opening
+        passes label= to run_lua_in_cmo; it used to collide and end the run).
         """
         try:
             return True, fn(*args, **kw)
-        except (Aborted, Halted):
+        except Aborted:
             raise
         except Exception as ex:
             self.emit("log", text="{} failed ({}): {}".format(
-                label, type(ex).__name__, ex), level="warn")
+                what, type(ex).__name__, ex), level="warn")
             return False, None
 
     @staticmethod
@@ -1585,11 +1460,15 @@ class Engine:
             return {"window": False}
 
     def _apply_directives(self, raw):
-        result = {"window": False}
+        result = {"window": False, "hold": False}
         ops = parse_control_directives(raw)
+        names = {o for o, _a in ops}
+        # a PAUSE with nothing that runs the clock is an instruction to hold:
+        # the automatic test window of a TEST stage must not start
+        if "PAUSE" in names and not names & {"PLAY", "START", "RUNFOR"}:
+            result["hold"] = True
         if not ops or not self.sim:
             return result
-        pending_comp = None
         self.emit("log", text="BRIDGE_CONTROL: {}".format(
             "; ".join("{}{}".format(o, "=" + str(a) if a else "") for o, a in ops)))
         for op, arg in ops:
@@ -1602,60 +1481,32 @@ class Engine:
                 result["window"] = True
             elif op == "PAUSE":
                 self.sim.pause()
-            elif op == "COMPRESS" and arg:
-                n = self._as_int(arg, None)
-                if n is None:
-                    self.emit("log", text="COMPRESS={} is not a number, ignored".format(arg),
-                              level="warn")
-                else:
-                    self.sim.set_compression(n)
-                    pending_comp = n
             elif op == "RUNFOR" and arg:
                 n = self._as_int(arg, None)
                 if n is None:
                     self.emit("log", text="RUNFOR={} is not a number, ignored".format(arg),
                               level="warn")
                 else:
-                    # A RUNFOR with no COMPRESS in the same directive line
-                    # means the operator owns the compression. Do NOT force
-                    # the default: that is what kept snapping a manual x5
-                    # back to x15. Use the assumed rate only to size the
-                    # wall-clock wait.
-                    if pending_comp is not None:
-                        # the original two-argument contract, unchanged
-                        self.test_window(n, pending_comp)
-                    else:
-                        assumed = int(self.cfg.get("bridge.manual_compression", 5))
-                        self.emit("log", text="RUNFOR={} with no COMPRESS: leaving "
-                                              "compression as set by the operator "
-                                              "(assuming x{} for the wait)".format(n, assumed))
-                        self._window_without_compression(n, assumed)
+                    self.test_window(n)
                     result["window"] = True
-            elif op == "RESET":
-                self.sim.scenario_reset()
-            elif op == "RELOAD":
-                self.sim.scenario_reload()
+            elif op in ("COMPRESS", "RESET", "RELOAD"):
+                # not automated: compression is set by hand, and reset and
+                # reload have no calibration (removed Dec 2026)
+                self.emit("log", text="BRIDGE_CONTROL {} ignored: the operator does this by "
+                                      "hand".format(op), level="warn")
             time.sleep(float(self.cfg.get("timing.sim_settle_seconds", 1.0)))
         return result
 
-    def _window_without_compression(self, sim_seconds, assumed):
-        """A test window that leaves compression alone. Falls back to the
-        two-argument test_window if this instance has been given one."""
-        try:
-            return self.test_window(sim_seconds, assumed, send_compression=False)
-        except TypeError:
-            return self.test_window(sim_seconds, assumed)
-
-    def test_window(self, sim_seconds, compression, send_compression=True):
+    def test_window(self, sim_seconds, compression=None):
+        """Run the clock for sim_seconds at the operator's compression (set by
+        hand in CMO; bridge.manual_compression sizes the wall-clock wait)."""
+        if compression is None:
+            compression = int(self.cfg.get("bridge.manual_compression", 5) or 5)
         if self.dry_run:
             self.emit("act", text="DRY RUN test window {}s at x{}".format(sim_seconds, compression))
             return
         if self.sim:
-            if send_compression:
-                self.sim.run_for(sim_seconds, compression=compression)
-            else:
-                # operator-owned compression: just start the clock
-                self.sim.play()
+            self.sim.play()
         wall = max(3, int(sim_seconds / max(1, compression)) + 2)
         cap = int(self.cfg.get("timing.test_window_wall_cap_seconds", 3600))
         if not self.cfg.get("timing.honor_long_windows", True):
@@ -1685,6 +1536,9 @@ class Engine:
             prompt = ("Design a balanced Strait of Hormuz surface action scenario: "
                       "Blue escort group against Red missile boat swarm, one decisive "
                       "engagement, two hour window.")
+        # kept for retrieval: later stage tasks carry only the output, and the
+        # request keeps the library match on the scenario being built
+        self.state["request"] = prompt
         start = params.get("start_stage", "DESIGN")
         stage = "AUDIT" if start == "AUDIT" else ("PLAYTEST" if start == "PLAYTEST" else "DESIGN")
 
@@ -1693,6 +1547,7 @@ class Engine:
             # the scenario exists; open with the playtest framing and let the
             # model's own state line drive from there. No inspect, no build.
             self.state["stage"] = "PLAYTEST"
+            self._note_stage("PLAYTEST", 0)
             self.emit("stage", stage="PLAYTEST", cycle=0)
             task = STAGE_TASKS["PLAYTEST"] + "\n\nUSER_SCENARIO_REQUEST:\n" + prompt
             self._safe("submit", self.submit_to_llm, self.build_prompt(task, prompt))
@@ -1701,6 +1556,7 @@ class Engine:
             # inspect first with the pack's payload, no generation involved,
             # then hand the output to the EVALUATE stage with the request
             self.state["stage"] = "AUDIT"
+            self._note_stage("AUDIT", 0)
             self.emit("stage", stage="AUDIT", cycle=0)
             ok, injected = self._safe("inspect injection", self.run_lua_in_cmo,
                                       self.inspect_payload(), label="inspect")
@@ -1719,11 +1575,12 @@ class Engine:
             stage = "EVALUATE"
         invalid = 0
         max_cycles = int(self.cfg.get("bridge.max_cycles", 500))
-        comp = int(self.cfg.get("bridge.default_test_compression", 15))
+        comp = int(self.cfg.get("bridge.manual_compression", 5) or 5)
         secs = int(self.cfg.get("bridge.default_test_seconds", 300))
 
         if stage == "DESIGN":
             self.state["stage"] = stage
+            self._note_stage(stage, 0)
             self.emit("stage", stage=stage, cycle=0)
             first = STAGE_TASKS["DESIGN"] + "\n\nUSER_SCENARIO_REQUEST:\n" + prompt
             self._safe("opening submit", self.submit_to_llm,
@@ -1742,6 +1599,7 @@ class Engine:
             self._checkpoint()
             self.state["cycle"] = cycle
             self.state["stage"] = stage
+            self._note_stage(stage, cycle)
             self.emit("stage", stage=stage, cycle=cycle)
 
             try:
@@ -1752,7 +1610,7 @@ class Engine:
                 if not cont:
                     break
                 continue
-            except (Aborted, Halted):
+            except Aborted:
                 raise
             except Exception as ex:
                 # An unexpected fault inside a cycle is a repair cycle, not an
@@ -1784,10 +1642,6 @@ class Engine:
 
         self.state["notes"] = stop_reason
         self.emit("log", text="run ended: " + stop_reason)
-        if not stop_reason.startswith("request fulfilled"):
-            # the operator is often away; a stop for any other reason must be
-            # visible when they come back, not only as a log line
-            self.emit("halted", text="The run ended: " + stop_reason)
         if self.session:
             self._safe("session export", lambda: self.emit(
                 "log", text=self.session.export()))
@@ -1816,31 +1670,56 @@ class Engine:
             return state(True)
         invalid = 0
 
+        # Bridge cycles are done by the LLM alone: stop before anything runs
+        # when its latest reply shows agent or sub-process use on its side.
+        evidence = self.agent_guard_check(code)
+        if evidence:
+            self.agent_guard_stop(evidence)
+            return state(False, "agent guard: the LLM used agents or sub-processes on its "
+                                "side ({})".format(evidence[0][:120]))
+        self.agent_guard.accept(code)
+
+        # On-demand library queries. A reply of query lines alone is answered
+        # at once with no CMO run; queries next to code are answered now and
+        # ride with the next prompt while the code runs.
+        queries = parse_queries(code) if self.cfg.get("bridge.rag_queries", True) else []
+        if queries:
+            residual = strip_query_lines(code)
+            if not has_executable_lua(residual):
+                if self._query_rounds < int(self.cfg.get("bridge.max_query_rounds", 4)):
+                    self.query_round(queries, stage, cycle)
+                    return state(True)
+                # budget spent and still no code: treat as an invalid reply
+                self.state["notes"] = "query budget spent without executable code"
+                invalid += 1
+                consecutive += 1
+                self._query_rounds = 0
+                task = (STAGE_TASKS.get(stage, STAGE_TASKS["EVALUATE"]) +
+                        "\n\nBRIDGE_NOTE: the query budget for this cycle is spent. Reply "
+                        "with executable Lua for the stage now.")
+                self._safe("submit", self.submit_to_llm, self.build_prompt(task, task))
+                return state(True)
+            answers = self.answer_queries(queries)
+            if answers:
+                self.state["query_results"] = answers
+            code = residual
+        self._query_rounds = 0
+        self.state["query_rounds"] = 0
+
         # Directives are applied after the script has run and its output has
         # been read, so a BRIDGE_CONTROL line in the script cannot advance
         # the sim before the baseline it belongs to is even injected.
         # answers the model declared for scenario message boxes
-        # answers declared by this reply apply to the window that follows it;
-        # a leftover YES from an earlier cycle must not answer a later box
-        self._answers = list(_popups.parse_answer_directives(raw))
+        for a in _popups.parse_answer_directives(raw):
+            self._answers.append(a)
         if self.state.get("popup_pending"):
             if not self._answer_pending_popup():
-                consecutive += 1
                 self.state["notes"] = ("A scenario message box is OPEN and blocks the console. "
-                                       "Answer it with -- BRIDGE_ANSWER: YES / NO / CANCEL "
-                                       "inside the Lua block.")
-                if consecutive >= max_fail:
-                    return state(False, "a scenario message box stayed open for {} cycles "
-                                        "with no answer".format(consecutive))
+                                       "Print BRIDGE_ANSWER: YES / NO / CANCEL for it.")
                 self.emit("log", text="box still pending; asking the model for an answer",
                           level="warn")
-                task = ("A scenario message box is OPEN. It stops the clock and blocks the Lua "
-                        "console, so no script can run until it is answered. Its title, text "
-                        "and buttons are under POPUP PENDING. Reply with one Lua code block "
-                        "whose first line is -- BRIDGE_ANSWER: <button>, followed by the script "
-                        "to run once the box is closed, ending with the "
-                        "NEXT_RECOMMENDED_STATE print.")
-                self._safe("submit", self.submit_to_llm, self.build_prompt(task, task))
+                self._safe("submit", self.submit_to_llm,
+                           self.build_prompt(STAGE_TASKS.get("FIX_ERRORS", ""), ""))
                 return state(True, "waiting for a popup answer")
 
         # DBID validation against the v515 catalog. Non-blocking: the author
@@ -1864,6 +1743,10 @@ class Engine:
             sig = "LOCAL_REJECT " + fault
             repeats = repeats + 1 if sig == last_sig else 0
             last_sig = sig
+            self._record_outcome(cycle, code, "ERROR: " + fault, sig, True)
+            near = self._nearest_symbols(fault)
+            if near:
+                fault += "\nNEAREST KNOWN SYMBOLS: " + near
             if consecutive >= max_fail:
                 return state(False, "{} consecutive failures without progress".format(
                     consecutive))
@@ -1877,6 +1760,8 @@ class Engine:
             self._safe("submit", self.submit_to_llm, self.build_prompt(task, task))
             return state(True)
 
+        # the script ran: any earlier rejection note is now stale
+        self.state["notes"] = ""
         self._wait(int(self.cfg.get("timing.cmo_output_wait_seconds", 5)), "CMO execution")
         ok, output = self._safe("output read", self.read_cmo_output)
         output = output if ok and output else "[no output captured]"
@@ -1893,63 +1778,38 @@ class Engine:
         ran = self.apply_directives(raw)
         window_done = bool(ran and ran.get("window"))
         ending = extract_next_state(output) in ("DONE", "REPORT")
+        hold = bool(ran and ran.get("hold")) or build_gate_closed(raw) or build_gate_closed(output)
         if stage in ("TEST", "RETEST") and not window_done and not ending:
-            if self.cfg.get("bridge.operator_owns_compression", True):
-                # the operator set compression by hand; never override it
-                self._safe("test window", self._window_without_compression, secs,
-                           int(self.cfg.get("bridge.manual_compression", 5)))
+            if hold:
+                self.emit("log", text="automatic test window skipped: the reply said PAUSE "
+                                      "or TEST_GATE: CLOSED")
             else:
-                self._safe("test window", self.test_window, secs, comp)
-            window_done = True
+                self._safe("test window", self.test_window, secs)
+                window_done = True
         if window_done:
-            ok, post = self._safe("post-run read", self.read_cmo_output, after_end=True)
+            ok, post = self._safe("post-run read", self.read_cmo_output)
             if ok and post and post.strip():
                 output += "\n\n[POST-RUN OUTPUT]\n" + post
         # the next cycle's retrieval should see the whole picture, not only
         # whichever read happened last
         self.state["last_output"] = output
 
-        # The bridge learns from its own runs. Any RAG_NOTE / LESSON line and
-        # any rag_* keystore write in the script or its output becomes a
-        # retrievable lesson for every later cycle and every later session.
-        if self.rag and hasattr(self.rag, "harvest_lessons") and \
-                self.cfg.get("bridge.rag_autolearn", True):
-            ok_h, pairs = self._safe("lesson harvest", self.rag.harvest_lessons, code, output)
-            if ok_h and pairs:
-                ok_i, new = self._safe("lesson ingest", self.rag.ingest_many, pairs)
-                if ok_i and new:
-                    self.emit("log", text="RAG learned {} new lesson(s) this cycle".format(new))
-                    self.emit("rag_learn", count=new,
-                              samples=[t[:120] for _, t in pairs[:3]])
+        # The bridge learns from its own runs, with an evidence status:
+        # RAG_VERIFIED counts only when the line reached the console,
+        # RAG_HYPOTHESIS / RAG_NOTE / rag_* keystore writes are untested
+        # claims, RAG_DISPROVEN retracts one. See cmo_rag_lessons.
+        if self.rag and self.cfg.get("bridge.rag_autolearn", True):
+            self._learn_from_cycle(code, output, cycle)
 
-        # database lookups the model asked for
-        lk = re.findall(r"BRIDGE_LOOKUP\s*:\s*([^\n]+)", (raw or "") + "\n" + (output or ""))
-        if lk and self.rag and hasattr(self.rag, "find_platform"):
-            rows = []
-            for q in dict.fromkeys(x.strip().strip("'\")") for x in lk):
-                if not q:
-                    continue
-                m = re.search(r"\btype=([A-Za-z]+)", q)
-                ptype = m.group(1) if m else None
-                name = re.sub(r"\btype=[A-Za-z]+", "", q).strip().strip("'\"")
-                hits = self.rag.find_platform(name, ptype=ptype)
-                if not hits:
-                    near = self.rag.suggest(name)[:8] if hasattr(self.rag, "suggest") else []
-                    rows.append("{}: no exact v515 match; nearest: {}".format(
-                        name, "; ".join(str(h.get("name", h)) for h in near) or "none"))
-                    continue
-                for h in hits[:8]:
-                    line = "{} | {}:{} | {} / {} | {}{}{}".format(
-                        h["name"], h["type"], h["dbid"], h.get("country", ""), h.get("service", ""),
-                        h.get("year", ""), " HYPOTHETICAL" if h.get("hypothetical") else "",
-                        " DEPRECATED" if h.get("deprecated") else "")
-                    if h["type"] == "Aircraft":
-                        lo = self.rag.loadouts_for(h["dbid"])
-                        line += " | loadouts: " + ", ".join(
-                            "{}={}".format(k, v[:28]) for k, v in list(lo.items())[:12])
-                    rows.append(line)
-            self.state["lookup_results"] = rows
-            self.emit("log", text="DB lookup: {} answered".format(len(lk)))
+        # queries the script printed at runtime (dynamic names), plus the
+        # legacy BRIDGE_LOOKUP lines, answered for the next prompt
+        late = [q for q in parse_queries(output or "")
+                if q["key"] not in {x["key"] for x in queries}]
+        if late:
+            ans = self.answer_queries(late)
+            if ans:
+                prev = self.state.get("query_results")
+                self.state["query_results"] = (prev + "\n\n" + ans) if prev else ans
 
         # the model may ask for evidence; it arrives with the next prompt
         # the same directive shows up in the reply's Lua and again in the
@@ -1993,6 +1853,8 @@ class Engine:
             self.emit("log", text="recommended {} (from {}) -> next {}".format(
                 recommended or "nothing", src, stage))
 
+        self._record_outcome(cycle, code, output, sig, failure_cycle)
+
         if sig and failure_cycle:
             self.state["errors"] += 1
             consecutive += 1
@@ -2010,6 +1872,7 @@ class Engine:
 
         if done_line or stage == "DONE":
             self.state["stage"] = "DONE"
+            self._note_stage("DONE", cycle)
             self.emit("stage", stage="DONE", cycle=cycle)
             return state(False, "request fulfilled" + (": " + done_line if done_line else ""))
 
@@ -2020,12 +1883,8 @@ class Engine:
             return state(False, "the same fault {} cycles running, no progress: {}".format(
                 repeats + 1, sig[:160]))
 
-        if self.cfg.get("bridge.operator_owns_compression", True):
-            control = ("RUNFOR={s}  (compression is set BY HAND to x{m}; do NOT emit "
-                       "COMPRESS; size RUNFOR to the next decision minus a margin)"
-                       .format(s=secs, m=int(self.cfg.get("bridge.manual_compression", 5))))
-        else:
-            control = "COMPRESS={c}; RUNFOR={s}".format(c=comp, s=secs)
+        control = ("RUNFOR={s}  (compression is set BY HAND to x{m}; size RUNFOR to the "
+                   "next decision minus a margin)".format(s=secs, m=comp))
         task = self._safe_format(STAGE_TASKS.get(stage, STAGE_TASKS["EVALUATE"]),
                                  c=comp, s=secs, control=control)
         if self.state.get("playtest"):
@@ -2043,6 +1902,71 @@ class Engine:
                      "cannot proceed without the user.")
         self._safe("submit", self.submit_to_llm, self.build_prompt(task, task))
         return state(True)
+
+    def _note_stage(self, stage, cycle):
+        """Record the path the run takes, for the monitor's stage trail."""
+        trail = self.state.setdefault("trail", [])
+        if not trail or trail[-1] != (cycle, stage):
+            trail.append((cycle, stage))
+            del trail[:-60]
+
+    # -- learning and retrieval bookkeeping ---------------------------
+    def _learn_from_cycle(self, code, output, cycle):
+        rag = self.rag
+        if hasattr(rag, "harvest_findings") and hasattr(rag, "ingest_findings"):
+            ok_h, found = self._safe("lesson harvest", rag.harvest_findings, code, output)
+            if not (ok_h and found):
+                return
+            sid = getattr(self.session, "dir", "") if self.session else ""
+            ok_i, res = self._safe("lesson ingest", rag.ingest_findings, found,
+                                   session=Path(str(sid)).name if sid else "", cycle=cycle)
+            if not (ok_i and res):
+                return
+            acts, log = res
+            moved = {k: v for k, v in acts.items() if k not in ("unchanged",)}
+            if moved:
+                self.emit("log", text="RAG learning: " + ", ".join(
+                    "{} {}".format(v, k) for k, v in sorted(moved.items())))
+            if any(k in acts for k in ("new", "promoted", "re-verified", "disproven",
+                                       "retracted", "conflict")):
+                self.emit("rag_learn", count=sum(moved.values()),
+                          samples=["{} {}: {}".format(a, i, t[:100]) for a, i, t in log[:3]])
+        elif hasattr(rag, "harvest_lessons"):
+            ok_h, pairs = self._safe("lesson harvest", rag.harvest_lessons, code, output)
+            if ok_h and pairs:
+                ok_i, new = self._safe("lesson ingest", rag.ingest_many, pairs)
+                if ok_i and new:
+                    self.emit("log", text="RAG learned {} new lesson(s) this cycle".format(new))
+
+    def _record_outcome(self, cycle, code, output, sig, failed):
+        """Feed the planner, count failures against the untested lessons that
+        were in the prompt, and keep the call shapes of a clean run."""
+        syms, fields = error_symbols(output, code)
+        calls = []
+        if failed and syms:
+            try:
+                from cmo_rag_api import extract_calls
+                calls = [c for s2, c in extract_calls(code) if s2 in syms][:4]
+            except Exception:
+                calls = []
+        if self.rplan:
+            self.rplan.record_outcome(cycle, failed, sig=sig, symbols=syms,
+                                      fields=fields, calls=calls)
+            self.state["fail_streak"] = self.rplan.streak()
+        rag = self.rag
+        if not rag:
+            return
+        if failed and syms and hasattr(rag, "mark_contested"):
+            self._safe("lesson contest", rag.mark_contested,
+                       self.state.get("supplied_lessons", []), syms, cycle=cycle)
+        clean = not failed and not sig and "[no output captured]" not in (output or "")
+        if clean and self.cfg.get("bridge.rag_record_validated", True) and \
+                hasattr(rag, "record_validated"):
+            sid = getattr(self.session, "dir", "") if self.session else ""
+            ok, n = self._safe("validated calls", rag.record_validated, code,
+                               session=Path(str(sid)).name if sid else "", cycle=cycle)
+            if ok and n:
+                self.emit("log", text="kept {} validated call shape(s) for the API reference".format(n))
 
     # -- play modes -------------------------------------------------
     def _run_play(self, params):
@@ -2096,6 +2020,15 @@ def drop_echoed_script(text, code):
 SUPPRESS_CALL = re.compile(r"Tool_EmulateNoConsole\s*[(,]\s*true\b", re.IGNORECASE)
 
 
+_TEST_GATE = re.compile(r"\bTEST_GATE\s*[:=]\s*CLOSED\b|\bBUILD_COMPLETE\s*[:=]\s*(?:false|no|0)\b",
+                        re.IGNORECASE)
+
+
+def build_gate_closed(text):
+    """True when a reply or its output says the build is not ready to run."""
+    return bool(_TEST_GATE.search(text or ""))
+
+
 def neutralize_console_suppression(code):
     """Comment out any line that switches console output off.
 
@@ -2108,7 +2041,9 @@ def neutralize_console_suppression(code):
     """
     out, hits = [], 0
     for line in (code or "").split("\n"):
-        if SUPPRESS_CALL.search(line):
+        # a commented-out line (including one this function wrote) is left
+        # alone, so a second pass does not count it again
+        if SUPPRESS_CALL.search(line) and not line.lstrip().startswith("--"):
             hits += 1
             indent = line[:len(line) - len(line.lstrip())]
             out.append("{}-- [CONN] disabled, suppresses console output: {}".format(
@@ -2121,10 +2056,8 @@ def neutralize_console_suppression(code):
 def slice_between_markers(text, token):
     """Return only what the last run printed.
 
-    BEGIN without END (the script died on an error) returns what followed
-    BEGIN, not the whole pane: earlier runs' state lines and BRIDGE_DONE
-    must never be read as this run's. Falls back to the whole pane only
-    when neither marker is present.
+    Falls back to the whole pane when the markers are absent, so a console
+    that swallowed them still yields something usable.
     """
     t = text or ""
     begin, end = "CONN_BEGIN:" + token, "CONN_END:" + token
@@ -2132,21 +2065,9 @@ def slice_between_markers(text, token):
     j = t.rfind(end)
     if i >= 0 and j > i:
         return t[i + len(begin):j].strip()
-    if i >= 0:
-        return t[i + len(begin):].strip()
     if j > 0:
         return t[:j].strip()
     return t.strip()
-
-
-def text_after_end_marker(text, token):
-    """What was printed after the given run's END marker (post-run output)."""
-    t = text or ""
-    end = "CONN_END:" + token
-    j = t.rfind(end)
-    if j < 0:
-        return ""
-    return t[j + len(end):].strip()
 
 
 def extract_lua_block(text):

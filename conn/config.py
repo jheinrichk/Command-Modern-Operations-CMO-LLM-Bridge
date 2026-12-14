@@ -8,7 +8,7 @@ old command-line bridge keeps working. CONN adds:
     windows   window match rules (title / class / exe)
     anchors   window-relative click targets (replaces absolute coordinates)
     layouts   named window-arrangement profiles, keyed by display topology
-    ui        UI preferences (dock side, strip width, dry-run default)
+    ui        UI preferences (dock side, strip width)
     io        IN / OUT folders and the large-paste threshold
     play      play-mode settings (modes, sides, turn engine, agents)
     safety    editor lock, abort hotkey, confirmation rules
@@ -18,14 +18,20 @@ import copy
 import json
 import os
 import re
-import shutil
-import time
 from pathlib import Path
 
+from .agentguard import DEFAULT_MARKERS as _AG_MARKERS
+
 PKG_ROOT = Path(__file__).resolve().parent.parent
-# CONN_CONFIG_PATH points CONN at another config file. The smoke tests use
-# it so they can never write into the real bridge_config.json again.
-CONFIG_PATH = Path(os.environ.get("CONN_CONFIG_PATH") or (PKG_ROOT / "bridge_config.json"))
+CONFIG_PATH = PKG_ROOT / "bridge_config.json"
+
+
+def config_path():
+    """bridge_config.json next to the package, or the file named by the
+    CMO_BRIDGE_CONFIG environment variable (the test suite uses this so it
+    never reads or writes your own calibration)."""
+    env = os.environ.get("CMO_BRIDGE_CONFIG")
+    return Path(env) if env else CONFIG_PATH
 
 # ------------------------------------------------------------------
 # Anchors prefilled from the calibrated 3840 x 2160 arrangement in the
@@ -34,32 +40,53 @@ CONFIG_PATH = Path(os.environ.get("CONN_CONFIG_PATH") or (PKG_ROOT / "bridge_con
 #               which survives resizing for toolbar and edge controls.
 # ------------------------------------------------------------------
 DEFAULT_ANCHORS = {
-    "llm_input":        {"window": "llm",  "mode": "frac", "dx": 0.6577, "dy": 0.7936},
-    "llm_submit":       {"window": "llm",  "mode": "px", "corner": "br", "dx": 114, "dy": 149},
-    "llm_code_copy":    {"window": "llm",  "mode": "px", "corner": "tr", "dx": 105, "dy": 339},
-    "cmo_lua_input":       {"window": "cmo_lua", "mode": "frac", "dx": 0.1471, "dy": 0.6305},
-    "cmo_execute":         {"window": "cmo_lua", "mode": "px", "corner": "tr", "dx": 210, "dy": 398},
-    "cmo_output_area":     {"window": "cmo_lua", "mode": "frac", "dx": 0.1328, "dy": 0.1909},
-    "cmo_popup_ok":        {"window": "cmo",     "mode": "frac", "dx": 0.2225, "dy": 0.5290},
-    "cmo_play":            {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 246, "dy": 127},
-    "cmo_pause":           {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 252, "dy": 136},
-    "cmo_time_comp_up":    {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 121, "dy": 645},
-    "cmo_time_comp_down":  {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 78,  "dy": 645},
+    # Every point starts unset: calibrate each one on your own screen
+    # (Calibration tab). Points are stored inside their window, so they
+    # survive moving the windows. The list and order are ANCHOR_ORDER below.
+    "llm_input":           None,
+    "llm_submit":          None,
+    "llm_code_copy":       None,
+    # The chat page's own "scroll to bottom" button (the down arrow the LLM
+    # web client shows over the conversation). Clicked after the Page Downs
+    # and before the Copy click. Optional: unset, the copy sequence skips it.
+    "llm_scroll_bottom":   None,
+    "cmo_lua_input":       None,
+    "cmo_execute":         None,
+    "cmo_output_area":     None,
+    # CMO's play/pause button. It is one toggle, so one calibration.
+    "cmo_play_pause":      None,
     # Attach sequence for oversized prompts, used only when
     # io.attach_method is "anchors". The default ctrl_u route needs none of
-    # these. Calibrate them for a browser LLM without a Ctrl+U shortcut:
-    # the attach (+) control, the menu entry that opens the file dialog,
-    # the dialog's filename field and its Open button.
+    # these: the attach (+) control, the menu entry that opens the file
+    # dialog, the dialog's filename field and its Open button.
     "llm_attach_button":   None,
     "llm_attach_menu":     None,
     "file_dialog_filename": None,
     "file_dialog_open":    None,
-    # Never calibrated in the source config. Left unset on purpose so
-    # preflight reports them instead of clicking a wrong place.
-    "cmo_scenario_start":  None,
-    "cmo_scenario_reset":  None,
-    "cmo_scenario_reload": None,
 }
+
+# The calibration list in run order, with what each point is. CONN's
+# Calibration tab and the command-line calibration tool show them this way.
+ANCHOR_ORDER = [
+    ("llm_scroll_bottom", "LLM jump-to-bottom (after Page Downs, before Copy)"),
+    ("llm_code_copy", "LLM code block Copy button"),
+    ("cmo_lua_input", "Lua console input"),
+    ("cmo_execute", "Lua console Run"),
+    ("cmo_output_area", "Lua console output"),
+    ("llm_input", "LLM input box"),
+    ("llm_submit", "LLM Send"),
+    ("llm_attach_button", "LLM + (upload) button"),
+    ("llm_attach_menu", "LLM 'Upload from device' menu entry"),
+    ("file_dialog_filename", "File dialog File name field"),
+    ("file_dialog_open", "File dialog Open button"),
+    ("cmo_play_pause", "CMO play / pause button (one toggle)"),
+]
+
+# Calibrations removed in Dec 2026 (time compression, popup OK and Cancel,
+# scenario start, reset and reload): CONN no longer clicks them.
+RETIRED_ANCHORS = ("cmo_play", "cmo_pause", "cmo_popup_ok", "cmo_popup_cancel",
+                   "cmo_time_comp_up", "cmo_time_comp_down", "cmo_scenario_start",
+                   "cmo_scenario_reset", "cmo_scenario_reload")
 
 # Fractions of the virtual desktop, taken from the reference screenshot.
 SCENARIO_DEV_LAYOUT = {
@@ -89,33 +116,46 @@ DEFAULTS = {
         # pane holds output only, which is what the run markers assume.
         "echo_input_script": False,
         "use_run_markers": True,
-        # the LLM tab guard: blank = no title check; the lock stops a run
-        # when a different chat comes to the front mid-run
-        "llm_title_must_contain": "",
-        "lock_llm_tab": True,
+        # the time compression the operator sets by hand in CMO; CONN never
+        # changes it and only uses it to size the wall-clock wait of a test
+        # window (sim seconds / compression)
+        "manual_compression": 5,
+        # on-demand library queries (BRIDGE_QUERY lines in the reply)
+        "rag_queries": True,
+        "max_query_rounds": 4,          # query-only replies per cycle
+        "query_page_size": 40,          # DB search rows per page
+        "query_inventory_limit": 3,     # full loadout lists shown with a DB search
+        # stall-aware retrieval: failing cycles in a row before the level rises
+        "rag_stall_after": 2,           # level 1 REFINE
+        "rag_broaden_after": 3,         # level 2 BROADEN
+        "rag_wide_after": 5,            # level 3 WIDE
+        # do not resend what the conversation already has
+        "rag_dedupe": True,
+        "rag_resend_after_cycles": 6,
+        "rag_api_resend_after_cycles": 3,
+        # keep the call shapes of clean runs as validated examples
+        "rag_record_validated": True,
     },
     # merged into the existing legacy "timing" block, nothing there is replaced
     "timing": {
         "llm_scroll_page_downs": 2,
         "llm_scroll_pause_seconds": 0.4,
+        "llm_scroll_bottom_settle_seconds": 0.8,
         "cmo_output_poll_seconds": 2.0,
         "cmo_output_timeout_seconds": 90,
         "file_dialog_wait_seconds": 1.5,
         "upload_wait_base_seconds": 5,
         "upload_wait_per_100kb_seconds": 2,
-        # reply handling: first look, poll interval, longest wait, and how
-        # many reprints of a broken block before the run stops
-        "llm_min_wait_seconds": 15,
-        "llm_reply_poll_seconds": 8,
-        "llm_output_wait_seconds": 300,
-        "llm_max_reprints": 2,
     },
     "windows": {
         "llm": {
             "label": "LLM browser tab",
-            "title_regex": r"LLM",
+            # blank: the largest browser window is taken as the LLM's. Put
+            # part of the chat tab's title here when more than one browser
+            # window is open (Settings > Windows).
+            "title_regex": None,
             "class_regex": None,
-            "exe_regex": r"(msedge|chrome|firefox)\.exe",
+            "exe_regex": r"(msedge|chrome|firefox|brave)\.exe",
         },
         "cmo": {
             "label": "Command: Modern Operations",
@@ -154,17 +194,19 @@ DEFAULTS = {
     },
     "ui": {
         "dock_side": "right",
+        # hover help boxes on every control; off by default
+        "show_tooltips": False,
+        "tooltip_delay_ms": 900,
         "strip_width": 320,
         "reserve_strip_space": True,
-        "dry_run_default": True,
         "monitor_always_on_top": True,
         "log_tail_lines": 400,
         "watch_rate_ms": 250,
         "use_winevent_hook": True,
     },
     "io": {
-        "in_folder": "C:\\Users\\USER\\Desktop\\CMO_LLM_Bridge"
-                     "\\CMO_LLM_Bridge\\LUA Output txt bc too big",
+        # blank = the "LUA Output txt bc too big" folder inside this package
+        "in_folder": "",
         "out_folder": "C:\\CMOBridge\\OUT",
         "sessions_folder": "C:\\CMOBridge\\SESSIONS",
         "snapshots_folder": "C:\\CMOBridge\\SNAPSHOTS",
@@ -195,6 +237,7 @@ DEFAULTS = {
         "order_deadline_minutes": 20,
         "turn_cap": 40,
         "order_budget_per_turn": 12,
+        "max_query_rounds": 2,
         "arbiter_enabled": True,
         "side_lock": True,
         "watch_poll_seconds": 3,
@@ -227,9 +270,24 @@ DEFAULTS = {
             "ScenEdit_ImportInst", "Tool_EmulateNoNav",
         ],
         "abort_hotkey": "ctrl+alt+x",
+        # refuse any payload that would start a shell or process, delete or
+        # rename files, end the host or load native code (every mode)
+        "block_lua_subprocess": True,
         "confirm_ike_conversion": True,
         "lock_master_scen_readonly": True,
         "lua_syntax_check": True,
+    },
+    # Stops the run when the LLM's latest reply shows agents, subagents,
+    # subtasks or LLM-side code execution (ported from the Silent Night
+    # bridge). The markers are regular expressions matched line by line
+    # against the reply text before its code block.
+    "agent_guard": {
+        "enabled": True,
+        "message_box": True,
+        "save_region": True,
+        "fallback_chars": 0,
+        "stop_on_web_search": False,
+        "markers": list(_AG_MARKERS),
     },
     "ike": {
         "ike_conversion_lua_path": "C:\\CMOBridge\\IKE\\ike_convert.lua",
@@ -241,31 +299,108 @@ DEFAULTS = {
 }
 
 
-# Sections whose string values that look like numbers are turned into numbers
-# on load. Older Settings saves stored "2.0" and "1.5" as text, and a later
-# int("2.5") raised mid-run. Anchors, layouts and window rules are never
-# touched here.
-_NUMERIC_SECTIONS = ("timing", "bridge", "play", "io", "cmo", "popup", "mapshot", "ui")
-_NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
+KNOWN_WINDOWS = ("llm", "cmo", "cmo_lua", "conn")
+IN_FOLDER_NAME = "LUA Output txt bc too big"
 
 
-def _coerce_numbers(node):
-    if isinstance(node, dict):
-        for k, v in list(node.items()):
-            if isinstance(v, str) and _NUM_RE.match(v.strip()):
-                f = float(v)
-                node[k] = int(f) if f.is_integer() and "." not in v else f
-            elif isinstance(v, dict) and k != "agents":
-                _coerce_numbers(v)
-    return node
+def _rename_key(d, old, new):
+    """Move d[old] to d[new]; an existing new key is replaced (the old key
+    carries the user's calibration, a new key there can only be a default)."""
+    if isinstance(d, dict) and old in d:
+        d[new] = d.pop(old)
+        return True
+    return False
 
 
-def num(value, default=0.0):
-    """A config value as a number, whatever form it was stored in."""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
+def migrate_llm_keys(data):
+    """Rename an older vendor-named LLM window and every key derived from it
+    to the neutral "llm" names, keeping every calibrated value.
+
+    The old prefix is read from the file itself: it is the window key that
+    is not one of the four CONN knows and that owns the <key>_input anchor or
+    coordinate. Works on any bridge_config.json, old or new. Returns a list
+    of what moved."""
+    moved = []
+    if not isinstance(data, dict):
+        return moved
+    windows = data.get("windows") or {}
+    anchors = data.get("anchors") or {}
+    coords = data.get("coordinates") or {}
+    candidates = [k for k in list(windows) + [a[:-len("_input")] for a in list(anchors) + list(coords)
+                                              if a.endswith("_input") and a != "cmo_lua_input"]
+                  if k not in KNOWN_WINDOWS]
+    legacy = None
+    for k in candidates:
+        if k + "_input" in anchors or k + "_input" in coords or k in windows:
+            legacy = k
+            break
+    if not legacy or legacy == "llm":
+        return moved
+    pre = legacy + "_"
+    if _rename_key(windows, legacy, "llm"):
+        moved.append("windows.{} -> windows.llm".format(legacy))
+    for block in ("anchors", "coordinates", "timing", "hotkeys"):
+        d = data.get(block)
+        if not isinstance(d, dict):
+            continue
+        for k in [k for k in d if k.startswith(pre)]:
+            _rename_key(d, k, "llm_" + k[len(pre):])
+            moved.append("{}.{} -> llm_{}".format(block, k, k[len(pre):]))
+    for a in (data.get("anchors") or {}).values():
+        if isinstance(a, dict) and a.get("window") == legacy:
+            a["window"] = "llm"
+    lay = data.get("layouts") or {}
+    profs = lay.get("profiles") or {}
+    for name in list(profs):
+        prof = profs[name]
+        if isinstance(prof, dict):
+            _rename_key(prof.get("windows") or {}, legacy, "llm")
+        low = name.lower()
+        if legacy.lower() in low:
+            new = re.sub(re.escape(legacy), lambda m: "LLM" if m.group(0).isupper() else "llm",
+                         name, flags=re.IGNORECASE)
+            profs[new] = profs.pop(name)
+            if isinstance(profs[new], dict) and isinstance(profs[new].get("label"), str):
+                profs[new]["label"] = re.sub(re.escape(legacy), "LLM", profs[new]["label"],
+                                             flags=re.IGNORECASE)
+            if lay.get("active") == name:
+                lay["active"] = new
+            moved.append("layout {} -> {}".format(name, new))
+    return moved
+
+
+def migrate_controls(data):
+    """Fold the separate play and pause calibrations into cmo_play_pause
+    (the user's own point is kept) and drop the retired calibrations and
+    settings: time compression, popup OK and Cancel, scenario start, reset
+    and reload. Returns a list of what changed."""
+    changed = []
+    if not isinstance(data, dict):
+        return changed
+    for block in ("anchors", "coordinates"):
+        d = data.get(block)
+        if not isinstance(d, dict):
+            continue
+        if not d.get("cmo_play_pause"):
+            for old in ("cmo_play", "cmo_pause"):
+                if d.get(old):
+                    d["cmo_play_pause"] = d[old]
+                    changed.append("{}.{} -> cmo_play_pause".format(block, old))
+                    break
+        for k in RETIRED_ANCHORS:
+            if k in d:
+                d.pop(k)
+                changed.append("{}.{} removed".format(block, k))
+    for block, keys in (("bridge", ("default_test_compression", "operator_owns_compression")),
+                        ("timing", ("cmo_popup_wait_seconds",)),
+                        ("cmo_controls", ("time_comp_up", "time_comp_down", "time_comp_normal"))):
+        d = data.get(block)
+        if isinstance(d, dict):
+            for k in keys:
+                if k in d:
+                    d.pop(k)
+                    changed.append("{}.{} removed".format(block, k))
+    return changed
 
 
 def _merge(dst, src):
@@ -281,52 +416,25 @@ class Config:
     """Thin wrapper over bridge_config.json with dotted-path access."""
 
     def __init__(self, path=None):
-        self.path = Path(path) if path else CONFIG_PATH
+        self.path = Path(path) if path else config_path()
         self.data = {}
-        self.load_error = ""        # set when the file exists but cannot be read
-        self._backed_up = False
-        self._mtime = None
         self.load()
 
-    def _disk_mtime(self):
-        try:
-            return self.path.stat().st_mtime
-        except Exception:
-            return None
-
     def load(self):
-        self.load_error = ""
-        self._mtime = self._disk_mtime()
         if self.path.exists():
             try:
-                # utf-8-sig: a file saved by Notepad or PowerShell can start
-                # with a byte-order mark, which plain utf-8 json refuses
-                self.data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-                if not isinstance(self.data, dict):
-                    raise ValueError("top level is not an object")
-            except Exception as ex:
-                # Never fall back to defaults silently: the next save would
-                # overwrite the calibration and layouts with the built-in
-                # ones. Keep a copy, remember the error, refuse to save.
-                self.load_error = "{}: {}".format(type(ex).__name__, ex)
-                try:
-                    bad = self.path.with_name("{}.bad-{}{}".format(
-                        self.path.stem, time.strftime("%Y%m%d_%H%M%S"), self.path.suffix))
-                    shutil.copy2(str(self.path), str(bad))
-                    self.load_error += " (copy kept as {})".format(bad.name)
-                except Exception:
-                    pass
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
                 self.data = {}
         else:
             self.data = {}
-        for sec in _NUMERIC_SECTIONS:
-            if isinstance(self.data.get(sec), dict):
-                _coerce_numbers(self.data[sec])
+        renamed = migrate_llm_keys(self.data)
+        renamed += migrate_controls(self.data)
         _merge(self.data, DEFAULTS)
-        self._migrate()
+        self._migrate(renamed)
         return self.data
 
-    def _migrate(self):
+    def _migrate(self, renamed=None):
         """Force-correct stale values from older config files.
 
         A json written by an earlier package version can carry
@@ -337,9 +445,9 @@ class Config:
         settings panel shows the truth. Explicit user choices below the
         cap are respected.
         """
-        changed = []
+        changed = list(renamed or [])
         try:
-            limit = int(num(self.get("io.paste_max_chars", 1500), 1500))
+            limit = int(self.get("io.paste_max_chars", 1500))
         except Exception:
             limit = 52000
         if limit > 1500:
@@ -348,38 +456,18 @@ class Config:
         legacy_in = "C:\\CMOBridge\\IN"
         cur_in = str(self.get("io.in_folder", "") or "")
         if cur_in.rstrip("\\") == legacy_in.rstrip("\\"):
-            new_in = ("C:\\Users\\USER\\Desktop\\CMO_LLM_Bridge"
-                      "\\CMO_LLM_Bridge\\LUA Output txt bc too big")
-            self.set("io.in_folder", new_in)
-            changed.append("io.in_folder -> LUA Output txt bc too big")
-        # The 2026-09-07 package shipped with values the smoke tests had
-        # written into the real config: every LLM/CMO wait at 0, a cycle
-        # budget of 2 and a turn cap of 1. With a zero reply wait CONN tried
-        # to copy one second after sending and looped on reprint requests.
-        # A zero reply wait is that fingerprint; restore working values.
-        try:
-            zero_wait = float(self.get("timing.llm_output_wait_seconds", 300)) <= 0
-        except (TypeError, ValueError):
-            zero_wait = True
-        if zero_wait:
-            for key, val in (("timing.llm_output_wait_seconds", 300),
-                             ("timing.llm_reprint_wait_seconds", 60),
-                             ("timing.llm_copy_retry_wait_seconds", 40),
-                             ("timing.cmo_output_wait_seconds", 20),
-                             ("timing.sim_settle_seconds", 1.0)):
-                try:
-                    cur = float(self.get(key, 0) or 0)
-                except (TypeError, ValueError):
-                    cur = 0
-                if cur <= 0:
-                    self.set(key, val)
-                    changed.append("{} 0 -> {}".format(key, val))
-            if num(self.get("bridge.max_cycles", 500), 500) <= 2:
-                self.set("bridge.max_cycles", 500)
-                changed.append("bridge.max_cycles -> 500")
-            if num(self.get("play.turn_cap", 40), 40) <= 1:
-                self.set("play.turn_cap", 40)
-                changed.append("play.turn_cap -> 40")
+            self.set("io.in_folder", "")
+            changed.append("io.in_folder -> package folder '{}'".format(IN_FOLDER_NAME))
+        elif cur_in.rstrip("\\/").endswith(IN_FOLDER_NAME) and \
+                not Path(cur_in).exists() and (PKG_ROOT / IN_FOLDER_NAME).exists():
+            # the package was moved or renamed: follow it
+            self.set("io.in_folder", "")
+            changed.append("io.in_folder -> package folder (old path is gone)")
+        # dry run was removed from CONN; drop its old setting
+        ui = self.data.get("ui")
+        if isinstance(ui, dict) and "dry_run_default" in ui:
+            ui.pop("dry_run_default", None)
+            changed.append("ui.dry_run_default removed (dry run is gone)")
         for key, val in (("payload_keep_recent", 40),
                          ("payload_max_age_hours", 72),
                          ("payload_max_files", 400)):
@@ -395,43 +483,9 @@ class Config:
             self.migrated = []
 
     def save(self):
-        if self.load_error:
-            # the file on disk could not be read; writing now would replace
-            # the operator's calibration with defaults
-            raise IOError("bridge_config.json was not saved: it could not be read at "
-                          "start ({}). Fix or restore the file, then restart CONN."
-                          .format(self.load_error))
-        if not self._backed_up and self.path.exists():
-            # one copy of the file as it was before this session's first save
-            try:
-                shutil.copy2(str(self.path), str(self.path.with_name(
-                    self.path.stem + ".backup" + self.path.suffix)))
-            except Exception:
-                pass
-            self._backed_up = True
-        # The legacy calibration window writes "coordinates" into the same file.
-        # If the file changed since CONN read it, keep the coordinates on disk
-        # rather than putting CONN's older copy back.
-        if self._mtime is not None and self._disk_mtime() not in (None, self._mtime):
-            try:
-                disk = json.loads(self.path.read_text(encoding="utf-8-sig"))
-                if isinstance(disk.get("coordinates"), dict):
-                    self.data["coordinates"] = disk["coordinates"]
-            except Exception:
-                pass
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
-        last = None
-        for _ in range(5):
-            try:
-                os.replace(str(tmp), str(self.path))
-                self._mtime = self._disk_mtime()
-                return
-            except PermissionError as ex:
-                # sync clients and antivirus hold files open for a moment
-                last = ex
-                time.sleep(0.2)
-        raise last
+        os.replace(str(tmp), str(self.path))
 
     # dotted access -------------------------------------------------
     def get(self, dotted, default=None):
@@ -464,6 +518,8 @@ class Config:
 
     def folder(self, key):
         p = self.get("io." + key) or self.get("ike." + key)
+        if not p and key == "in_folder":
+            return PKG_ROOT / IN_FOLDER_NAME
         return Path(p) if p else None
 
     def ensure_folders(self):

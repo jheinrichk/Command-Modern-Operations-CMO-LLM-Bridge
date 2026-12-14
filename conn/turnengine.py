@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from . import luacheck
+from .agents import ORDER_CONTRACT
 
 
 class TurnEngine:
@@ -86,10 +87,10 @@ class TurnEngine:
         No RAG either: nothing is retrieved, validated or harvested while a
         human plays unassisted."""
         self.emit("log", text="Normal play. CONN is monitoring and will not inject.")
-        self.phase("MONITOR")           # once; it used to log every 2 seconds
         while True:
             self.e._checkpoint()
-            time.sleep(0.5)
+            self.phase("MONITOR")
+            time.sleep(2.0)
 
     # -- turns ------------------------------------------------------
     def _human_turn(self, side):
@@ -128,7 +129,7 @@ class TurnEngine:
                 except Exception as ex:
                     self.emit("log", text="AALog delta skipped: {}".format(ex), level="warn")
         if self.cfg.get("play.attach_mapshot_each_turn", False):
-            self.e.prepare_attachments([("MAPSHOT", {})], side=side)
+            self.e.prepare_attachments([("MAPSHOT", {})])
 
         self.phase("ORDERS", side)
         # RAG for the commander happens here, during the order phase, when
@@ -154,8 +155,16 @@ class TurnEngine:
                 rag = ""
         prompt = cmd.order_prompt(self.turn, sitrep, rag,
                                   "\n".join(self.intents.get(side, [])[-4:]))
-        self.e.submit_to_llm(prompt, wait_label="{} orders".format(side), side=side)
+        self.e.submit_to_llm(prompt, wait_label="{} orders".format(side))
         code, raw = self.e.copy_llm_code()
+        if code.strip():
+            evidence = self.e.agent_guard_check(code)
+            if evidence:
+                self.e.agent_guard_stop(evidence)
+                self.e.abort()
+                return
+            self.e.agent_guard.accept(code)
+        code, raw = self._query_rounds(side, code, raw)
         if not code.strip():
             self.emit("error", text="no orders returned for {}".format(side))
             return
@@ -164,23 +173,15 @@ class TurnEngine:
             from .cmologs import parse_attach_directives
             wants = parse_attach_directives(raw)
             if wants:
-                # this side's next prompt only; the AALOG comes as a tail
-                # filtered to what this side can see (the delta marker was
-                # already spent on the SITREP)
-                self.e.prepare_attachments(wants, side=side)
-        except Exception as ex:
-            self.emit("log", text="attachment request skipped: {}".format(ex), level="warn")
+                self.e.prepare_attachments(wants, turn_marker="turn:" + side)
+        except Exception:
+            pass
 
         self.phase("ARBITER", side)
         ok, why = self.arbiter(code, side)
         if not ok:
             self.emit("error", text="orders rejected for {}: {}".format(side, why))
             self.e.state["errors"] += 1
-            # tell the commander next turn; otherwise it repeats the same
-            # rejected orders every turn without knowing
-            self.intents.setdefault(side, []).append(
-                "T{}: YOUR ORDERS WERE REJECTED BY THE ARBITER AND NOT RUN: {}. Fix this "
-                "first.".format(self.turn, why[:200]))
             return
 
         self.phase("INJECT", side)
@@ -200,13 +201,15 @@ class TurnEngine:
             # retrieve it. This runs now, while the clock is still stopped,
             # so the index rebuild never overlaps the simulation.
             if self.cfg.get("play.rag_learn_in_play", False) and self.e.rag \
-                    and hasattr(self.e.rag, "harvest_lessons"):
+                    and hasattr(self.e.rag, "harvest_findings"):
                 try:
-                    pairs = [("play:{}:{}".format(side, t), x)
-                             for t, x in self.e.rag.harvest_lessons(code, out)]
-                    n = self.e.rag.ingest_many(pairs) if pairs else 0
+                    found = self.e.rag.harvest_findings(code, out)
+                    acts, _log = self.e.rag.ingest_findings(
+                        found, cycle=self.turn, tag_prefix="play:{}:".format(side))
+                    n = sum(v for k, v in acts.items() if k != "unchanged")
                     if n:
-                        self.emit("log", text="RAG learned {} lesson(s) for {}".format(n, side))
+                        self.emit("log", text="RAG learned {} finding(s) for {}: {}".format(
+                            n, side, dict(acts)))
                 except Exception as ex:
                     self.emit("log", text="play harvest skipped: {}".format(ex), level="warn")
             # IKE hotseat: the orders are in, now the LLM side's turn has to
@@ -229,6 +232,38 @@ class TurnEngine:
                                       "password and press Step.".format(side))
                 self.e.await_step("IKE hand-off after {}".format(side))
         self.phase("END_TURN", side)
+
+    def _query_rounds(self, side, code, raw):
+        """A commander may ask the library before giving orders. The clock is
+        stopped for the whole order phase, so each query-only reply is
+        answered and the commander asked again, up to play.max_query_rounds.
+        Query lines next to orders are stripped before the arbiter."""
+        try:
+            from cmo_rag_query import has_executable_lua, parse_queries, strip_query_lines
+        except Exception:
+            return code, raw
+        cap = int(self.cfg.get("play.max_query_rounds", 2))
+        n = 0
+        while code.strip() and parse_queries(code) and \
+                not has_executable_lua(strip_query_lines(code)) and n < cap:
+            n += 1
+            self.e._checkpoint()
+            ans = self.e.answer_queries(parse_queries(code), profile="commander", side=side)
+            last = n >= cap
+            prompt = (ORDER_CONTRACT + "\n\nQUERY ROUND {} of {} for {} (turn {}). The clock is "
+                      "stopped and nothing has run.\n\n{}\n\n{}".format(
+                          n, cap, side, self.turn, ans or "(no answer was produced)",
+                          "Give your orders now as executable Lua; the query budget for this "
+                          "turn is spent." if last else
+                          "Give your orders as executable Lua, or ask again if something "
+                          "is still missing. The SITREP is in the previous prompt."))
+            self.e.submit_to_llm(prompt, wait_label="{} orders (after query)".format(side))
+            code, raw = self.e.copy_llm_code()
+        if code.strip() and parse_queries(code):
+            code = strip_query_lines(code)
+            if not has_executable_lua(code):
+                code = ""
+        return code, raw
 
     # -- arbiter and locks ------------------------------------------
     def arbiter(self, code, side):
@@ -276,9 +311,8 @@ class TurnEngine:
 
     def _scenario_over(self):
         text = (self.e.state.get("last_output") or "").upper()
-        # explicit end markers only; a bare "VICTORY" also matched intent
-        # lines such as "deny Red victory" and ended the game after turn 1
-        for marker in ("SCENARIO COMPLETE", "SCENARIO HAS ENDED", "SCEN_ENDED: TRUE"):
+        for marker in ("SCENARIO COMPLETE", "SCENARIO HAS ENDED", "VICTORY",
+                       "SCEN_ENDED: TRUE"):
             if marker in text:
                 return True
         return False
@@ -298,17 +332,12 @@ def extract_intent(text):
 
 
 def side_named(code, side_name):
-    """True when the code acts AS the named side: side = 'X' in a call's
-    table or an assignment, or 'X' as the first argument of a ScenEdit call.
-
-    Comparing a contact's side (c.side == 'X') is a read, not a side switch,
-    and used to get whole turns of orders rejected without the commander
-    ever being told why."""
+    """True when the code assigns or targets the named side."""
     if not side_name:
         return False
-    q = r"['\"]\s*" + re.escape(side_name) + r"\s*['\"]"
-    if re.search(r"\bside\s*=(?!=)\s*" + q, code, re.IGNORECASE):
-        return True
-    if re.search(r"\bScenEdit_\w+\s*\(\s*" + q, code, re.IGNORECASE):
-        return True
+    pat = r"['\"]\s*" + re.escape(side_name) + r"\s*['\"]"
+    for m in re.finditer(pat, code, re.IGNORECASE):
+        window = code[max(0, m.start() - 60):m.start()].lower()
+        if "side" in window or "setside" in window:
+            return True
     return False

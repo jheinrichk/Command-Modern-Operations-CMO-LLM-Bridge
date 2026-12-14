@@ -18,7 +18,7 @@ A fictional Middle East crisis unfolding alongside election politics. Scripted d
 
 ## [Surovikin's Return: The Fortress Belt](https://steamcommunity.com/sharedfiles/filedetails/?id=3813282207)
 
-A four-part Donbas campaign featuring air and ground operations, drones, electronic warfare, and decisions that carry across chapters.
+A four-part Donbas campaign featuring air and ground operations, drones, electronic warfare and decisions that carry across chapters.
 
 [Matrix Games forum discussion](https://forums.matrixgames.com/viewtopic.php?t=418897)
 
@@ -27,6 +27,12 @@ A four-part Donbas campaign featuring air and ground operations, drones, electro
 A Strait of Hormuz convoy scenario involving mines, escort operations, regional tensions and choices about escalation. Scripted events and scoring make restraint as relevant as combat effectiveness.
 
 [Matrix Games forum discussion](https://forums.matrixgames.com/viewtopic.php?t=418898)
+
+## Build your own
+
+[`examples/Election Day Surprise/`](../examples/Election%20Day%20Surprise/README.md) holds the complete Lua build of Election Day Surprise as a worked example: six build parts, the database audit, the HTML briefings and a test harness that runs the build and eleven playthroughs against a mock of the CMO API. Its README lists the patterns worth copying.
+
+The [Scenario Design Checklist](SCENARIO_DESIGN_CHECKLIST.md) collects what made these scenarios playable: database checks, mission reach, fuel safety, light event loops, decision windows and the checks before publishing.
 
 ---
 
