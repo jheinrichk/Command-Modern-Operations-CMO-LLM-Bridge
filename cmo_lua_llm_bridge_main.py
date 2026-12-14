@@ -1,12 +1,12 @@
 # ============================================================
-# CMO LUA + LLM BRIDGE  (revised from the Grok bridge)
+# CMO LUA + LLM BRIDGE  (revised from an earlier LLM bridge)
 # ------------------------------------------------------------
-# LLM is the analyst / designer / gatekeeper / reviewer.
-# The bridge drives a LLM browser tab + the CMO Lua console,
+# The LLM is the analyst / designer / gatekeeper / reviewer.
+# The bridge drives an LLM browser tab + the CMO Lua console,
 # grounds every prompt with the LOCAL CMO unified library (RAG),
 # and runs a full scenario-design loop:
 #     DESIGN -> DEPLOY -> TEST -> EVALUATE -> REFINE -> RETEST -> REPORT
-# with play / pause / time-compression / reset / reload control
+# with play / pause control (time compression is set by hand)
 # available in ANY cycle.  Once a scenario is finalized, the bridge can
 # convert it for head-to-head play with IKE (musurca's third-party PBEM/
 # hotseat framework for CMO), then play turns to win by exchanging .save
@@ -23,12 +23,32 @@ import pyautogui
 import pyperclip
 
 from cmo_rag import CmoRag
+from cmo_rag_query import (RetrievalPlanner, error_symbols, has_executable_lua,
+                           parse_queries, strip_query_lines)
 from cmo_sim_control import SimController, parse_control_directives
+
+try:
+    from conn.config import migrate_llm_keys, migrate_controls
+except Exception:                     # the CONN package is optional here
+    def migrate_llm_keys(data):
+        return []
+
+    def migrate_controls(data):
+        return []
+
+try:
+    from conn.agentguard import AgentGuard, scan_lua_subprocess
+except Exception:
+    AgentGuard = None
+
+    def scan_lua_subprocess(code, extra=None):
+        return [n for n in ("os.execute", "io.popen", "os.remove", "os.rename", "os.exit",
+                            "package.loadlib") if n in (code or "")]
 
 CONFIG_PATH = Path(__file__).with_name("bridge_config.json")
 
 # ------------------------------------------------------------
-# Prompt contract sent to LLM (the browser tab)
+# Prompt contract sent to the LLM (the browser tab)
 # ------------------------------------------------------------
 CMO_LUA_BRIDGE_INSTRUCTION = (
     "MODE:CMO_LUA_LLM_BRIDGE\n"
@@ -44,11 +64,19 @@ CMO_LUA_BRIDGE_INSTRUCTION = (
     "QUERY_BEFORE_MODIFY;PREFER_GUIDS_FOR_MISSIONS_AND_REFPOINTS;"
     "STORE_GUIDS_IN_KEYSTORE;DRY_RUN_WHEN_UNSURE;SCOPE_BANNER_AT_TOP;PRINT_CONTRACT_AT_END\n"
     "OPTIONAL:YOU_MAY_EMIT_ONE_LINE_'BRIDGE_CONTROL:<OPS>'_TO_DRIVE_THE_SIM\n"
-    "  OPS_ARE:PLAY|PAUSE|COMPRESS=<n>|RUNFOR=<seconds>|RESET|RELOAD|START\n"
+    "  OPS_ARE:PLAY|PAUSE|RUNFOR=<seconds>;TIME_COMPRESSION_IS_SET_BY_HAND_BY_THE_OPERATOR\n"
     "OUTPUT:CODE_FIRST;NO_PROSE_BEFORE_CODE\n"
+    "EXECUTION:DO_ALL_BRIDGE_WORK_YOURSELF_IN_THIS_CONVERSATION;NO_AGENTS,SUBAGENTS,SUBTASKS_OR_SUB_PROCESSES_ON_YOUR_SIDE;"
+    "THE_BRIDGE_STOPS_AND_WARNS_THE_OPERATOR_WHEN_YOUR_REPLY_SHOWS_THEM;NO_os.execute_io.popen_OR_FILE_DELETION_IN_LUA\n"
     "LOOP:CONTINUE_THROUGH_CYCLES_UNTIL_REPORT_OR_DONE_OR_MAX_CYCLES_OR_FIX_ERRORS_OR_USER_STOP\n"
     "CMO_RULE:WHEN_GENERATING_LUA_USE_THE_RETRIEVED_CONTEXT_FOR_CORRECT_FUNCTIONS_WRAPPERS_ENUMS_AND_BEST_PRACTICES\n"
     "CMO_RULE:FOR_PLATFORMS_USE_EXACT_NAMES_FROM_THE_LOOKUP_LAYER;RESOLVE_DBIDS_BEFORE_PLACING_UNITS\n"
+    "QUERY:BEFORE_USING_A_FUNCTION,FIELD,PROPERTY,ENUM_VALUE,DBID_OR_LOADOUT_NOT_IN_THIS_PROMPT_ASK_THE_LOCAL_LIBRARY:"
+    "'-- BRIDGE_QUERY: <KIND> <ARGS>'_ONE_PER_LINE_IN_THE_LUA_BLOCK;KINDS:API|SIG|PROPS|PARAMS|ENUM|EXAMPLES|"
+    "RECIPE|SEARCH|LESSONS|SYMBOLS|DB|DBID|LOADOUTS|LOADOUT|COUNTRIES|SERVICES|HELP;"
+    "A_BLOCK_OF_ONLY_QUERY_LINES_IS_ANSWERED_AT_ONCE_WITH_NO_CMO_RUN\n"
+    "LESSONS:PRINT_'RAG_VERIFIED: <finding>'_ONLY_AFTER_A_READBACK_CONFIRMS_IT;'RAG_HYPOTHESIS: <claim>'_FOR_UNTESTED_IDEAS;"
+    "'RAG_DISPROVEN: <claim or lesson id> because <evidence>'_TO_RETRACT\n"
     "FORMAT_HARD_REQUIREMENT:THE_FIRST_CHARACTER_OF_THE_RESPONSE_MUST_BE_THE_FIRST_BACKTICK_OF_A_FENCED_LUA_CODE_BLOCK\n"
     "FORMAT_HARD_REQUIREMENT:START_EXACTLY_WITH_TRIPLE_BACKTICK_LUA_AND_END_EXACTLY_WITH_TRIPLE_BACKTICK\n"
     "FORMAT_HARD_REQUIREMENT:DO_NOT_OUTPUT_ANY_TEXT_BEFORE_OR_AFTER_THE_CODE_BLOCK"
@@ -64,7 +92,6 @@ DEFAULT_CONFIG = {
         "llm_copy_retry_attempts": 4,
         "llm_reprint_wait_seconds": 60,
         "cmo_output_wait_seconds": 5,
-        "cmo_popup_wait_seconds": 1.5,
         "sim_settle_seconds": 1.0,
         "test_window_wall_cap_seconds": 45,
         "startup_delay_seconds": 3,
@@ -79,28 +106,24 @@ DEFAULT_CONFIG = {
         "stop_on_done": True,
         "max_invalid_code_attempts": 3,
         "prefer_lua_sim_control": True,
-        "default_test_compression": 15,
+        "manual_compression": 5,
         "default_test_seconds": 300,
         "rag_recipes": 5,
         "rag_docs": 3,
         "pbem_enabled": False,
     },
+    # Screen points, unset until calibrated (cmo_calibration_ui.py or CONN's
+    # Calibration tab). A missing point stops the step that needs it with
+    # "Missing coordinate: <name>" instead of clicking a guessed place.
     "coordinates": {
-        "llm_input": [347, 847],
-        "llm_submit": [954, 906],
-        "llm_code_copy": [796, 329],
-        "cmo_lua_input": [1500, 949],
-        "cmo_execute": [2022, 585],
-        "cmo_popup_ok": [600, 400],
-        "cmo_output_area": [1500, 949],
-        # --- simulation controls (calibrate these) ---
-        "cmo_play": [500, 300],
-        "cmo_pause": [560, 300],
-        "cmo_time_comp_up": [1943, 651],
-        "cmo_time_comp_down": [1900, 651],
-        "cmo_scenario_start": [500, 300],
-        "cmo_scenario_reset": [620, 300],
-        "cmo_scenario_reload": [680, 300],
+        "llm_input": None,
+        "llm_submit": None,
+        "llm_code_copy": None,
+        "cmo_lua_input": None,
+        "cmo_execute": None,
+        "cmo_output_area": None,
+        # CMO play / pause: one toggle button, one calibration
+        "cmo_play_pause": None,
     },
     "hotkeys": {
         "copy": ["ctrl", "c"],
@@ -140,6 +163,12 @@ def load_config():
         return json.loads(json.dumps(DEFAULT_CONFIG))
     with open(str(CONFIG_PATH), "r") as f:
         config = json.load(f)
+    # an older file may name the LLM window after a vendor; rename its keys
+    # (values untouched) before the defaults fill the gaps
+    migrate_llm_keys(config)
+    # play and pause are one calibration now; compression, popup OK/Cancel,
+    # scenario start/reset/reload calibrations are retired
+    migrate_controls(config)
     return merge_defaults(config, json.loads(json.dumps(DEFAULT_CONFIG)))
 
 
@@ -155,20 +184,19 @@ LLM_COPY_RETRY_WAIT = int(TIMING.get("llm_copy_retry_wait_seconds", 40))
 LLM_COPY_RETRY_ATTEMPTS = int(TIMING.get("llm_copy_retry_attempts", 4))
 LLM_REPRINT_WAIT = int(TIMING.get("llm_reprint_wait_seconds", 60))
 CMO_OUTPUT_WAIT = int(TIMING.get("cmo_output_wait_seconds", 5))
-CMO_POPUP_WAIT = float(TIMING.get("cmo_popup_wait_seconds", 1.5))
 SIM_SETTLE = float(TIMING.get("sim_settle_seconds", 1.0))
 TEST_WALL_CAP = int(TIMING.get("test_window_wall_cap_seconds", 45))
 STARTUP_DELAY = int(TIMING.get("startup_delay_seconds", 3))
 PAUSE_BETWEEN = float(TIMING.get("pause_between_actions", 0.25))
 PAUSE_AFTER_COPY = float(TIMING.get("pause_after_copy_seconds", 1.0))
 PAUSE_AFTER_PASTE = float(TIMING.get("pause_after_paste_seconds", 1.0))
-# LLM's fenced code block and its copy button only fully render after the
+# The LLM's fenced code block and its copy button only fully render after the
 # chat pane is focused and paged down. These keys already existed in
 # bridge_config.json but were never read by the script.
 LLM_SCROLL_PAGE_DOWNS = int(TIMING.get("llm_scroll_page_downs", 2))
 LLM_SCROLL_PAUSE = float(TIMING.get("llm_scroll_pause_seconds", 0.4))
 # Short spacing between fast copy retries. The long LLM_COPY_RETRY_WAIT is
-# only spent between full rounds, when LLM may still be generating.
+# only spent between full rounds, when the LLM may still be generating.
 COPY_QUICK_RETRIES = int(TIMING.get("copy_quick_retries", 3))
 COPY_QUICK_RETRY_WAIT = float(TIMING.get("copy_quick_retry_seconds", 2.0))
 
@@ -178,13 +206,20 @@ STOP_ON_REPORT = bool(BRIDGE.get("stop_on_report", True))
 STOP_ON_DONE = bool(BRIDGE.get("stop_on_done", True))
 MAX_INVALID = int(BRIDGE.get("max_invalid_code_attempts", 3))
 PREFER_LUA_SIM = bool(BRIDGE.get("prefer_lua_sim_control", True))
-DEF_COMPRESSION = int(BRIDGE.get("default_test_compression", 15))
+# the compression the operator set by hand; only sizes the test window wait
+DEF_COMPRESSION = int(BRIDGE.get("manual_compression", 5) or 5)
 DEF_TEST_SECONDS = int(BRIDGE.get("default_test_seconds", 300))
 RAG_RECIPES = int(BRIDGE.get("rag_recipes", 5))
 RAG_DOCS = int(BRIDGE.get("rag_docs", 3))
 
 VERBOSE = True
 RAG = CmoRag()  # local unified-library retrieval; no network
+PLANNER = RetrievalPlanner(
+    stall_after=BRIDGE.get("rag_stall_after", 2), broaden_after=BRIDGE.get("rag_broaden_after", 3),
+    wide_after=BRIDGE.get("rag_wide_after", 5), resend_after=BRIDGE.get("rag_resend_after_cycles", 6),
+    api_resend_after=BRIDGE.get("rag_api_resend_after_cycles", 3), dedupe=BRIDGE.get("rag_dedupe", True))
+MAX_QUERY_ROUNDS = int(BRIDGE.get("max_query_rounds", 4))
+STATE = {"cycle": 0, "last_output": "", "lessons": [], "query_results": ""}
 
 
 # ------------------------------------------------------------
@@ -285,7 +320,7 @@ def click_llm_code_copy():
 
 
 def reveal_llm_code_button():
-    """LLM's fenced code block and its copy button only fully render once
+    """The LLM's fenced code block and its copy button only fully render once
     the chat pane is focused and paged down. Click into the pane, then tap
     PgDn, so the copy button is on-screen before it is clicked."""
     if has_coord("llm_input"):
@@ -297,6 +332,10 @@ def reveal_llm_code_button():
         except Exception:
             pass
         pause(LLM_SCROLL_PAUSE)
+    # then the chat page's own scroll-to-bottom button, when calibrated
+    if has_coord("llm_scroll_bottom"):
+        click_at_name("llm_scroll_bottom", "LLM scroll-to-bottom button")
+        pause(float(TIMING.get("llm_scroll_bottom_settle_seconds", 0.8)))
 
 
 _CLIP_SENTINEL = "__CMO_BRIDGE_CLIPBOARD_EMPTY__"
@@ -317,12 +356,14 @@ def _looks_like_lua(text):
     t = text.strip()
     if t.startswith("```"):
         return True
+    if "BRIDGE_QUERY" in t.upper() or "BRIDGE_LOOKUP" in t.upper():
+        return True                   # a query-only reply is a valid reply
     signals = ("ScenEdit_", "VP_", "local ", "print(", "function", "pcall(")
     return sum(1 for s in signals if s in t) >= 2
 
 
 def copy_llm_code_with_retry(prev_raw=None):
-    """Copy the newest Lua block from LLM.
+    """Copy the newest Lua block from the LLM.
 
     The previous version accepted ANY non-empty clipboard as success. After
     cycle 1 the clipboard still holds the previous cycle's code, so a copy
@@ -336,7 +377,7 @@ def copy_llm_code_with_retry(prev_raw=None):
       * Staleness: content identical to prev_raw is rejected.
       * Shape: content must look like Lua.
       * Quick retries are seconds apart; the long LLM_COPY_RETRY_WAIT is
-        only spent between rounds, when LLM may still be generating.
+        only spent between rounds, when the LLM may still be generating.
     """
     # ---- fast path: clipboard already holds a fresh block ----
     try:
@@ -360,7 +401,7 @@ def copy_llm_code_with_retry(prev_raw=None):
                 reveal_llm_code_button()
                 click_llm_code_copy()
                 pause(PAUSE_AFTER_COPY)
-                hotkey(COPY_HOTKEY, "copy from LLM")
+                hotkey(COPY_HOTKEY, "copy from the LLM")
                 pause(0.7)
                 raw = pyperclip.paste()
 
@@ -382,7 +423,7 @@ def copy_llm_code_with_retry(prev_raw=None):
                     pause(COPY_QUICK_RETRY_WAIT)
                     continue
 
-                log("Copied {} characters from LLM".format(len(raw)))
+                log("Copied {} characters from the LLM".format(len(raw)))
                 return _strip_fences(raw), raw
 
             except Exception as ex:
@@ -391,7 +432,7 @@ def copy_llm_code_with_retry(prev_raw=None):
 
         if attempt < LLM_COPY_RETRY_ATTEMPTS - 1:
             countdown(LLM_COPY_RETRY_WAIT,
-                      "Waiting for LLM to finish generating")
+                      "Waiting for the LLM to finish generating")
     return "", ""
 
 
@@ -408,17 +449,6 @@ def click_cmo_lua_input_and_clear():
 def click_cmo_execute():
     if has_coord("cmo_execute"):
         click_at_name("cmo_execute", "CMO Execute button")
-
-
-def handle_cmo_popup_ok():
-    if has_coord("cmo_popup_ok"):
-        log("Checking for CMO popup dialog...")
-        pause(CMO_POPUP_WAIT)
-        try:
-            click_at_name("cmo_popup_ok", "CMO Popup OK button")
-            pause(0.5)
-        except Exception:
-            log("No CMO popup detected or click failed")
 
 
 def copy_cmo_output():
@@ -440,11 +470,14 @@ def copy_cmo_output():
 def run_lua_in_cmo(code):
     """Inject and execute Lua in the CMO console. Used for scenario code AND
     for injecting the AGENT_* sim-control helpers."""
+    sub = scan_lua_subprocess(code)
+    if sub and CONFIG.get("safety", {}).get("block_lua_subprocess", True):
+        log("Sub-process blocker refused the payload: {}".format(", ".join(sub)))
+        return False
     click_cmo_lua_input_and_clear()
     paste_text(code, "lua to CMO")
     pause(PAUSE_AFTER_PASTE)
     click_cmo_execute()
-    handle_cmo_popup_ok()
 
 
 # ------------------------------------------------------------
@@ -463,31 +496,31 @@ SIM = SimController(
 
 
 def apply_control_directives(llm_raw):
-    """Honor an optional 'BRIDGE_CONTROL: ...' line from LLM's output."""
+    """Honor an optional 'BRIDGE_CONTROL: ...' line from the LLM's output."""
     ops = parse_control_directives(llm_raw)
     if not ops:
         return
     log("Applying BRIDGE_CONTROL directives: {}".format(ops))
     for op, arg in ops:
         if op == "PLAY" or op == "START":
-            SIM.scenario_start() if op == "START" else SIM.play()
+            SIM.play()
         elif op == "PAUSE":
             SIM.pause()
-        elif op == "COMPRESS" and arg:
-            SIM.set_compression(arg)
         elif op == "RUNFOR" and arg:
-            _timed_test_window(int(arg), DEF_COMPRESSION)
-        elif op == "RESET":
-            SIM.scenario_reset()
-        elif op == "RELOAD":
-            SIM.scenario_reload()
+            try:
+                _timed_test_window(int(arg), DEF_COMPRESSION)
+            except ValueError:
+                log("RUNFOR={} is not a number, ignored".format(arg))
+        elif op in ("COMPRESS", "RESET", "RELOAD"):
+            log("BRIDGE_CONTROL {} ignored: the operator does this by hand".format(op))
         pause(SIM_SETTLE)
 
 
 def _timed_test_window(sim_seconds, compression):
-    """Advance the sim by ~sim_seconds at compression, then pause. On Std
-    edition (no auto-halt) the wall-clock wait is capped for safety."""
-    info = SIM.run_for(sim_seconds, compression=compression)
+    """Run the clock for ~sim_seconds at the operator's compression (set by
+    hand in CMO; never changed here), then pause. On Std edition (no
+    auto-halt) the wall-clock wait is capped for safety."""
+    info = SIM.run_for(sim_seconds)
     wall = min(TEST_WALL_CAP, max(3, int(sim_seconds / max(1, compression)) + 2))
     countdown(wall, "Test window (sim ~{}s @ x{})".format(sim_seconds, compression))
     SIM.pause()
@@ -498,10 +531,23 @@ def _timed_test_window(sim_seconds, compression):
 # ------------------------------------------------------------
 # Prompt assembly with RAG grounding
 # ------------------------------------------------------------
-def build_prompt(task_message, retrieve_for=None):
-    context = RAG.retrieve_context(
-        retrieve_for or task_message, k_recipes=RAG_RECIPES, k_docs=RAG_DOCS
-    )
+def build_prompt(task_message, retrieve_for=None, retrieval=True):
+    context = ""
+    if retrieval:
+        cycle = STATE["cycle"]
+        tail = STATE["last_output"][-1500:]
+        q = (retrieve_for or task_message) + "\n" + tail
+        context, meta = RAG.retrieve(q, k_recipes=RAG_RECIPES, k_docs=RAG_DOCS,
+                                     plan=PLANNER.plan(cycle), planner=PLANNER, cycle=cycle,
+                                     focus_symbols=error_symbols(tail)[0])
+        PLANNER.note_supplied(meta["ids"], cycle)
+        STATE["lessons"] = meta["lesson_ids"]
+        if meta["level"]:
+            log("Retrieval level {} (stall-aware): {} item(s) not resent".format(
+                meta["level"], meta["skipped"]))
+    if STATE["query_results"]:
+        context += "\n\n" + STATE["query_results"]
+        STATE["query_results"] = ""
     return (
         CMO_LUA_BRIDGE_INSTRUCTION
         + "\n\n" + context
@@ -509,11 +555,80 @@ def build_prompt(task_message, retrieve_for=None):
     )
 
 
-def submit_prompt_to_llm(task, retrieve_for=None, label="LLM output wait"):
+GUARD = AgentGuard(type("Cfg", (), {"get": staticmethod(
+    lambda k, d=None: CONFIG.get("agent_guard", {}).get(k.split(".", 1)[1], d)
+    if k.startswith("agent_guard.") else d)})()) if AgentGuard else None
+
+
+def agent_guard_check(lua_code):
+    """Silent Night style agent guard: read the LLM page, keep the latest reply
+    before its code block and look for agent or sub-process activity."""
+    if GUARD is None or not GUARD.enabled or not has_coord("llm_code_copy"):
+        return []
+    try:
+        click_at_name("llm_code_copy", "LLM page (agent guard)")
+        pause(0.3)
+        hotkey(SELECT_ALL_HOTKEY, "select the LLM page for the agent guard")
+        pause(0.3)
+        hotkey(COPY_HOTKEY, "copy the LLM page for the agent guard")
+        pause(0.6)
+        page = pyperclip.paste() or ""
+    except Exception as ex:
+        log("Agent guard: page check skipped ({}).".format(ex))
+        return []
+    region = GUARD.region(page, lua_code, CMO_LUA_BRIDGE_INSTRUCTION)
+    if region is None:
+        log("Agent guard: reply not located on the page; check skipped.")
+        return []
+    evidence = GUARD.scan(region)
+    log("Agent guard: {}.".format("SIGNS OF LLM-SIDE AGENT OR SUB-PROCESS USE" if evidence else "clean"))
+    return evidence
+
+
+def agent_guard_stop(evidence):
+    GUARD.record_stop(Path(__file__).with_name("runtime"), STATE["cycle"], evidence, "")
     click_llm_input_and_clear()
-    paste_text(build_prompt(task, retrieve_for), "prompt")
+    paste_text(GUARD.note(evidence), "agent guard note")
+    submit_to_llm()
+    log("=" * 60)
+    log("BRIDGE STOPPED: LLM AGENT OR SUB-PROCESS USE DETECTED. The code block was NOT run.")
+    for e in evidence:
+        log("  - " + e)
+    log("=" * 60)
+
+
+def submit_prompt_to_llm(task, retrieve_for=None, label="LLM output wait", retrieval=True):
+    click_llm_input_and_clear()
+    prompt = build_prompt(task, retrieve_for, retrieval)
+    if GUARD is not None:
+        GUARD.remember_paste(prompt)
+    paste_text(prompt, "prompt")
     submit_to_llm()
     countdown(LLM_OUTPUT_WAIT, label)
+
+
+def answer_queries(queries):
+    text, meta = RAG.answer_queries(queries, planner=PLANNER, cycle=STATE["cycle"])
+    log("Library query: {} answered".format(meta.get("answered", 0)))
+    return text
+
+
+def learn_from_cycle(lua_code, cmo_output, failed, sig):
+    """Evidence-status learning, planner bookkeeping and validated calls."""
+    try:
+        acts, _log = RAG.ingest_findings(RAG.harvest_findings(lua_code, cmo_output),
+                                         cycle=STATE["cycle"])
+        moved = {k: v for k, v in acts.items() if k != "unchanged"}
+        if moved:
+            log("RAG learning: {}".format(moved))
+        syms, fields = error_symbols(cmo_output, lua_code)
+        PLANNER.record_outcome(STATE["cycle"], failed, sig=sig, symbols=syms, fields=fields)
+        if failed and syms:
+            RAG.mark_contested(STATE["lessons"], syms, cycle=STATE["cycle"])
+        if not failed and not sig:
+            RAG.record_validated(lua_code, session="cli", cycle=STATE["cycle"])
+    except Exception as ex:
+        log("learning skipped: {}".format(ex))
 
 
 def extract_next_state(text):
@@ -544,7 +659,7 @@ STAGE_TASKS = {
     ),
     "TEST": (
         "STAGE TEST. Emit any pre-run instrumentation (score baseline, event hooks, expected "
-        "outcomes to keystore). You MAY add 'BRIDGE_CONTROL: COMPRESS={c}; RUNFOR={s}' to advance "
+        "outcomes to keystore). You MAY add 'BRIDGE_CONTROL: RUNFOR={s}' to advance "
         "a test window. End NEXT_RECOMMENDED_STATE: EVALUATE."
     ),
     "EVALUATE": (
@@ -556,10 +671,10 @@ STAGE_TASKS = {
     "REFINE": (
         "STAGE REFINE. Emit a targeted patch script (adjust forces, doctrine, WRA, timing, zones) "
         "addressing the evaluation. Query-before-modify; prefer GUIDs. "
-        "You MAY add 'BRIDGE_CONTROL: RESET' if a clean re-run is needed. NEXT_RECOMMENDED_STATE: RETEST."
+        "NEXT_RECOMMENDED_STATE: RETEST."
     ),
     "RETEST": (
-        "STAGE RETEST. Re-run the test window ('BRIDGE_CONTROL: COMPRESS={c}; RUNFOR={s}') and "
+        "STAGE RETEST. Re-run the test window ('BRIDGE_CONTROL: RUNFOR={s}') and "
         "print the same metrics as TEST for comparison. NEXT_RECOMMENDED_STATE: EVALUATE."
     ),
     "REPORT": (
@@ -577,7 +692,7 @@ def stage_task(stage):
 
 
 def cycle_deploy_and_capture(lua_code):
-    """Run LLM's Lua in CMO, run the automatic test window if this stage
+    """Run the LLM's Lua in CMO, run the automatic test window if this stage
     calls for it, and return the CMO output text."""
     run_lua_in_cmo(lua_code)
     countdown(CMO_OUTPUT_WAIT, "CMO execution wait")
@@ -599,10 +714,38 @@ def main_loop(user_scenario_prompt):
     submit_prompt_to_llm(first_task, retrieve_for=user_scenario_prompt)
 
     prev_raw = None
+    query_rounds = 0
+    last_task = first_task
     for cycle in range(1, MAX_CYCLES + 1):
+        STATE["cycle"] = cycle
         log("\n========== CYCLE {}  [STAGE {}] ==========".format(cycle, stage))
 
         lua_code, llm_raw = copy_llm_code_with_retry(prev_raw=prev_raw)
+
+        if lua_code.strip():
+            evidence = agent_guard_check(lua_code)
+            if evidence:
+                agent_guard_stop(evidence)
+                break
+            if GUARD is not None:
+                GUARD.accept(lua_code)
+
+        # a reply of BRIDGE_QUERY lines alone: answer it, no CMO run
+        queries = parse_queries(lua_code)
+        if queries and not has_executable_lua(strip_query_lines(lua_code)) \
+                and query_rounds < MAX_QUERY_ROUNDS:
+            query_rounds += 1
+            prev_raw = llm_raw
+            task = ("QUERY ROUND {} of {} for STAGE {}. Nothing ran in CMO.\n\n{}\n\n"
+                    "THE STAGE TASK (unchanged):\n{}").format(
+                        query_rounds, MAX_QUERY_ROUNDS, stage, answer_queries(queries),
+                        last_task.split("\n\nCYCLE:")[0][:1800])
+            submit_prompt_to_llm(task, retrieval=False)
+            continue
+        query_rounds = 0
+        if queries:
+            STATE["query_results"] = answer_queries(queries)
+            lua_code = strip_query_lines(lua_code)
 
         if not lua_code.strip():
             click_llm_input_and_clear()
@@ -626,10 +769,10 @@ def main_loop(user_scenario_prompt):
         invalid = 0
         prev_raw = llm_raw  # next cycle rejects an identical copy
 
-        # Honor any sim-control directive LLM embedded (e.g. RESET before deploy)
+        # Honor any sim-control directive the LLM embedded (e.g. RESET before deploy)
         apply_control_directives(llm_raw)
 
-        # Deploy LLM's Lua into CMO and capture the console output
+        # Deploy the LLM's Lua into CMO and capture the console output
         cmo_output = cycle_deploy_and_capture(lua_code)
         if not cmo_output.strip():
             cmo_output = "[No output copied from CMO]"
@@ -641,7 +784,11 @@ def main_loop(user_scenario_prompt):
             if post.strip():
                 cmo_output = cmo_output + "\n\n[POST-RUN OUTPUT]\n" + post
 
-        # Decide next stage: LLM's recommendation wins, else linear advance
+        STATE["last_output"] = cmo_output
+        err = any(t in cmo_output.upper() for t in ("CMO_ERROR", "ERROR:", "ATTEMPT TO"))
+        learn_from_cycle(lua_code, cmo_output, err, "ERROR" if err else "")
+
+        # Decide next stage: the LLM's recommendation wins, else linear advance
         recommended = extract_next_state(llm_raw) or extract_next_state(cmo_output)
         stage = decide_next_stage(stage, recommended, cmo_output)
         log("Recommended: {}  ->  next stage: {}".format(recommended, stage))
@@ -659,23 +806,24 @@ def main_loop(user_scenario_prompt):
                 pbem_handoff(cmo_output)
             break
 
-        # Feed CMO output back to LLM with the next stage's task
+        # Feed CMO output back to the LLM with the next stage's task
         next_task = (
             stage_task(stage if stage in STAGE_TASKS else "EVALUATE")
             + "\n\nCYCLE: {}\nPREVIOUS_STAGE_OUTPUT (CMO console):\n{}".format(cycle, cmo_output)
         )
+        last_task = next_task
         submit_prompt_to_llm(next_task, retrieve_for=next_task)
 
     log("\nBridge stopped.")
 
 
 def decide_next_stage(current, recommended, cmo_output):
-    """LLM's NEXT_RECOMMENDED_STATE drives transitions; fall back to a
+    """The LLM's NEXT_RECOMMENDED_STATE drives transitions; fall back to a
     sane linear order. REPORT completes into a terminal REPORT_DONE."""
     valid = {"DESIGN", "DEPLOY", "TEST", "EVALUATE", "REFINE", "RETEST",
              "REPORT", "DONE", "FIX_ERRORS"}
     if "ERROR" in (cmo_output or "").upper() and recommended not in valid:
-        return "DEPLOY"  # let LLM fix in-place
+        return "DEPLOY"  # let the LLM fix in-place
     if recommended in valid:
         if current == "REPORT" and recommended in ("REPORT", "DONE"):
             return "DONE"

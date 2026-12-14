@@ -7,7 +7,6 @@
 # ============================================================
 
 import json
-import os
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -24,64 +23,46 @@ CONFIG_PATH = Path(__file__).with_name("bridge_config.json")
 
 # Grouped so the window reads clearly. Keys MUST match the main bridge.
 CALIBRATION_POINTS = [
-    # --- LLM browser tab ---
-    ("llm_input", "LLM / browser input field"),
-    ("llm_submit", "LLM submit button"),
-    ("llm_code_copy", "LLM response code block (copy area)"),
+    # --- LLM browser tab: reading the reply ---
+    ("llm_scroll_bottom", "LLM jump-to-bottom button (clicked after the 2 Page Downs, "
+                          "before the Copy click)"),
+    ("llm_code_copy", "LLM code block Copy button"),
     # --- CMO Lua console ---
-    ("cmo_lua_input", "CMO Lua console input field"),
-    ("cmo_execute", "CMO Lua Execute / Run button"),
-    ("cmo_popup_ok", "CMO popup dialog OK button (after running Lua)"),
-    ("cmo_output_area", "CMO Lua output area (for copying results)"),
-    # --- CMO simulation controls (NEW) ---
-    ("cmo_play", "CMO Play / Resume simulation"),
-    ("cmo_pause", "CMO Pause / Stop simulation"),
-    ("cmo_time_comp_up", "CMO Time-Compression increase"),
-    ("cmo_time_comp_down", "CMO Time-Compression decrease"),
-    ("cmo_scenario_start", "CMO Scenario Start (if separate from Play)"),
-    ("cmo_scenario_reset", "CMO Scenario Reset / Restart"),
-    ("cmo_scenario_reload", "CMO Scenario Reload from file"),
+    ("cmo_lua_input", "Lua console input"),
+    ("cmo_execute", "Lua console Run"),
+    ("cmo_output_area", "Lua console output"),
+    # --- LLM browser tab: sending ---
+    ("llm_input", "LLM input box"),
+    ("llm_submit", "LLM Send"),
+    ("llm_attach_button", "LLM + (upload) button"),
+    ("llm_attach_menu", "LLM 'Upload from device' menu entry"),
+    ("file_dialog_filename", "File dialog File name field"),
+    ("file_dialog_open", "File dialog Open button"),
+    # --- CMO ---
+    ("cmo_play_pause", "CMO play / pause button (one toggle)"),
 ]
 
 
-LOAD_FAILED = False
-
-
 def load_config():
-    global LOAD_FAILED
-    LOAD_FAILED = False
     if CONFIG_PATH.exists():
         try:
-            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
-                return json.load(f)
+            with open(CONFIG_PATH, "r") as f:
+                data = json.load(f)
+            try:
+                from conn.config import migrate_controls, migrate_llm_keys
+                migrate_llm_keys(data)
+                migrate_controls(data)
+            except Exception:
+                pass
+            return data
         except Exception:
-            # never save over a file that could not be read: it holds CONN's
-            # anchors, layouts and settings, not only these coordinates
-            LOAD_FAILED = True
+            pass
     return {"coordinates": {}}
 
 
 def save_config(config):
-    """Write only the legacy coordinates back into the current file, in one
-    atomic replace. CONN's anchors, layouts and settings in the same file
-    are re-read from disk and kept as they are."""
-    if LOAD_FAILED:
-        messagebox.showwarning("Calibration", "bridge_config.json could not be read, so "
-                               "nothing was saved. Fix the file and reopen this window.")
-        return False
-    data = {}
-    if CONFIG_PATH.exists():
-        try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-        except Exception:
-            messagebox.showwarning("Calibration", "bridge_config.json changed and can no "
-                                   "longer be read; nothing was saved.")
-            return False
-    data["coordinates"] = config.get("coordinates", {})
-    tmp = CONFIG_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(str(tmp), str(CONFIG_PATH))
-    return True
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(config, f, indent=2)
 
 
 class CalibrationUI:
@@ -133,9 +114,10 @@ class CalibrationUI:
 
         self.buttons = {}
         section_headers = {
-            "llm_input": "LLM browser",
+            "llm_scroll_bottom": "LLM browser: reading the reply",
             "cmo_lua_input": "CMO Lua console",
-            "cmo_play": "CMO simulation controls",
+            "llm_input": "LLM browser: sending",
+            "cmo_play_pause": "CMO",
         }
         for key, description in CALIBRATION_POINTS:
             if key in section_headers:

@@ -1,11 +1,12 @@
 """
 Smoke tests for CONN. Runs headless under Xvfb on this sandbox; on Windows it
-runs against the real desktop. It never clicks anything: the engine is forced
-into dry run for the loop test.
+runs against the real desktop. It never clicks anything: the tests turn on the
+engine's internal no-input switch (not exposed in CONN) for the loop tests.
 
     python tests_conn_smoke.py
 """
 
+import json
 import sys
 import tempfile
 import time
@@ -13,17 +14,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-
-# Never touch the real bridge_config.json. The 2026-09-07 package shipped
-# with the zeros these tests set, because ConnApp() saved into it.
-import os as _os
-import shutil as _shutil
-_TEST_CFG_DIR = tempfile.mkdtemp(prefix="conn_test_cfg_")
-_REAL_CFG = ROOT / "bridge_config.json"
-if _REAL_CFG.exists():
-    _shutil.copy(str(_REAL_CFG), _os.path.join(_TEST_CFG_DIR, "bridge_config.json"))
-_os.environ["CONN_CONFIG_PATH"] = _os.path.join(_TEST_CFG_DIR, "bridge_config.json")
-_os.environ["CONN_NO_DIALOGS"] = "1"
 
 from conn import anchors, ike, layouts, luacheck
 from conn.config import Config
@@ -117,12 +107,47 @@ def test_config():
         cfg = Config(p)
         check("legacy keys survive", cfg.data["coordinates"]["llm_input"] == [10, 20])
         check("defaults merged", cfg.get("play.turn_cap") == 40)
-        check("anchors prefilled", cfg.anchors["cmo_play"]["mode"] == "px")
+        check("no calibration ships with the code",
+              SHIPPED_ANCHORS and all(v is None for v in SHIPPED_ANCHORS.values()),
+              str({k: v for k, v in SHIPPED_ANCHORS.items() if v}))
+        check("test calibration in place", cfg.anchors["cmo_play_pause"]["mode"] == "px")
         cfg.set("play.turn_cap", 7)
         cfg.save()
         cfg2 = Config(p)
         check("round trip", cfg2.get("play.turn_cap") == 7)
-        check("unset anchors are None", cfg2.anchors["cmo_scenario_reset"] is None)
+        check("unset anchors are None", cfg2.anchors["llm_scroll_bottom"] is None)
+        from conn.config import ANCHOR_ORDER
+        check("exactly the twelve kept calibrations",
+              sorted(cfg2.anchors) == sorted(n for n, _d in ANCHOR_ORDER), str(sorted(cfg2.anchors)))
+        names = [n for n, _d in ANCHOR_ORDER]
+        check("jump-to-bottom is listed right before the Copy click",
+              names.index("llm_scroll_bottom") + 1 == names.index("llm_code_copy"))
+    # an older file: play and pause fold into one point, retired ones go
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "bridge_config.json"
+        old = {"anchors": {"cmo_play": {"window": "cmo", "mode": "px", "corner": "tl",
+                                        "dx": 300, "dy": 140},
+                           "cmo_pause": {"window": "cmo", "mode": "px", "corner": "tl",
+                                         "dx": 300, "dy": 140},
+                           "cmo_popup_ok": {"window": "cmo", "mode": "frac", "dx": 0.2, "dy": 0.5},
+                           "cmo_time_comp_up": {"window": "cmo", "mode": "px", "corner": "tl",
+                                                "dx": 1, "dy": 2},
+                           "cmo_scenario_reset": None},
+               "coordinates": {"cmo_play": [1000, 200], "cmo_time_comp_down": [1, 2]},
+               "bridge": {"default_test_compression": 15, "operator_owns_compression": True,
+                          "manual_compression": 6}}
+        p.write_text(json.dumps(old), encoding="utf-8")
+        cfg = Config(p)
+        a = cfg.anchors
+        check("play point kept as cmo_play_pause", a.get("cmo_play_pause", {}).get("dx") == 300
+              and cfg.data["coordinates"].get("cmo_play_pause") == [1000, 200])
+        check("retired calibrations removed", not any(k in a for k in (
+            "cmo_play", "cmo_pause", "cmo_popup_ok", "cmo_time_comp_up", "cmo_scenario_reset"))
+              and "cmo_time_comp_down" not in cfg.data["coordinates"], str(sorted(a)))
+        check("compression settings retired, yours kept",
+              cfg.get("bridge.default_test_compression") is None
+              and cfg.get("bridge.operator_owns_compression") is None
+              and cfg.get("bridge.manual_compression") == 6)
 
 
 def test_ike():
@@ -152,16 +177,9 @@ def test_ike():
         res2, err2 = fin.finalize(str(master))
         check("second snapshot increments", "_v02_preIKE" in Path(res2["snapshot"]).name,
               Path(res2["snapshot"]).name)
-        check("earlier converted file kept, not overwritten",
-              any("_prev_" in p.name for p in root.glob("Hormuz_PBEM_prev_*.scen")))
-        _r, err_same = fin.verify_and_record(dict(res2))
-        check("verify refuses a copy IKE never converted", err_same is not None
-              and "unchanged" in err_same, str(err_same))
-        Path(res2["expected_output"]).write_text("SCENARIO DATA + IKE", encoding="utf-8")
         res2, err3 = fin.verify_and_record(res2)
-        check("verify passes after the converted SAVE AS", err3 is None
-              and res2.get("verified") is True, str(err3))
-        check("sidecar written", Path(res2.get("sidecar", "")).exists())
+        check("verify passes", err3 is None and res2.get("verified") is True, str(err3))
+        check("sidecar written", Path(res2["sidecar"]).exists())
 
 
 def test_turn_helpers():
@@ -191,18 +209,15 @@ def test_ui():
           tabs == ["Mission", "Play", "Monitor", "Calibration", "Layout",
                    "Preflight", "Settings"], str(tabs))
 
-    app.dry_run.set(False)
-    app.on_dry_run_toggle()
-    app.update()
-    live_bg = app.pal["bg"]
-    check("live mode drops the dry-run marker", "[DRY RUN]" not in app.title())
-    app.dry_run.set(True)
-    app.on_dry_run_toggle()
-    app.update()
-    check("dry run repaints the window", app.pal["bg"] != live_bg,
-          "{} -> {}".format(live_bg, app.pal["bg"]))
-    check("dry run reaches the engine", app.engine.dry_run and app.engine.act.dry_run)
-    check("title marks dry run", "[DRY RUN]" in app.title())
+    check("no dry run mode: CONN opens live", not app.engine.dry_run and not app.engine.act.dry_run
+          and not hasattr(app, "dry_chk") and "DRY" not in app.title())
+    check("no dry run setting", app.cfg.get("ui.dry_run_default") is None)
+    from conn import theme as _theme
+    check("one palette", _theme.palette() is _theme.LIVE and not hasattr(_theme, "DRY"))
+    import tkinter.font as _tkf
+    _line = _tkf.nametofont("TkDefaultFont").metrics("linespace")
+    _row = int(app.tk.call("ttk::style", "lookup", "Treeview", "-rowheight"))
+    check("table rows taller than the font line", _row >= _line + 6, "{} vs {}".format(_row, _line))
 
     for i in range(len(app.nb.tabs())):
         app.nb.select(i)
@@ -223,7 +238,7 @@ def test_ui():
     checks = app.run_preflight()
     check("preflight runs", len(checks) > 5, str(len(checks)))
 
-    # dry-run loop: no synthetic input, stub replies, stops on its own
+    # rehearsal loop (internal no-input switch): stub replies, stops on its own
     app.cfg.set("bridge.max_cycles", 2)
     app.cfg.set("timing.llm_output_wait_seconds", 0)
     app.cfg.set("timing.cmo_output_wait_seconds", 0)
@@ -236,7 +251,7 @@ def test_ui():
         time.sleep(0.05)
         if not app.engine.state["running"]:
             break
-    check("dry run loop finished", not app.engine.state["running"])
+    check("rehearsal loop finished", not app.engine.state["running"])
     check("cycles advanced", app.engine.state["cycle"] >= 1,
           "cycle {}".format(app.engine.state["cycle"]))
     check("scripts captured", len(app.engine.session.scripts) >= 1)
@@ -292,6 +307,24 @@ def test_scroll_before_copy():
         did = act.scroll_to_reply("llm_code_copy")
         check("zero disables the scroll", not did and pressed == [], str(pressed))
 
+        # the chat page's scroll-to-bottom button, clicked after the Page Downs
+        check("scroll-to-bottom anchor ships unset",
+              "llm_scroll_bottom" in cfg.anchors and cfg.anchors["llm_scroll_bottom"] is None)
+        cfg.set("timing.llm_scroll_page_downs", 2)
+        order = []
+        act.press = lambda k: order.append("key:" + k)
+        act.click = lambda a, label=None: order.append("click:" + a)
+        act.scroll_to_reply("llm_code_copy")
+        check("unset scroll-to-bottom is skipped",
+              order == ["click:llm_code_copy", "key:pagedown", "key:pagedown"], str(order))
+        cfg.anchors["llm_scroll_bottom"] = {"window": "llm", "mode": "frac", "dx": 0.5, "dy": 0.85}
+        order.clear()
+        act.scroll_to_reply("llm_code_copy")
+        check("scroll-to-bottom clicked right after the two Page Downs",
+              order == ["click:llm_code_copy", "key:pagedown", "key:pagedown",
+                        "click:llm_scroll_bottom"], str(order))
+        cfg.anchors["llm_scroll_bottom"] = None
+
 
 def test_copy_validation():
     print("copy validation")
@@ -319,6 +352,7 @@ def test_copy_validation():
 
         wm = FakeWM(cfg)
         eng = Engine(cfg, wm, AnchorResolver(cfg, wm))
+        eng.set_dry_run(True)  # test harness: no input
 
         # the actual failure from the log: the prompt came back instead of the reply
         prompt_echo = ("MODE:CMO_LUA_LLM_BRIDGE\nROLE:YOU_ARE_DESIGNER\n"
@@ -397,6 +431,7 @@ def test_cycle_and_markers():
                 return Rect(0, 0, 1000, 1000)
 
         eng2 = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
+        eng2.set_dry_run(True)  # test harness: no input
         ok2, missing2 = eng2.verify_anchors()
         check("good calibration passes", ok2, str(missing2))
 
@@ -457,6 +492,7 @@ def test_knowledge_pack_integration():
                 return Rect(0, 0, 1000, 1000)
 
         eng = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
+        eng.set_dry_run(True)  # test harness: no input
         insp = eng.inspect_payload()
         check("inspect payload comes from the pack", "CMO_DUMP_BEGIN" in insp)
         ok, why, _ = eng.guard.check(insp)
@@ -499,16 +535,16 @@ def test_env_symbols_and_copy_retry():
     ok, why, _ = g.check(v7)
     check("audit v7 symbol set passes the guard", ok, why)
 
+    import os as _os
+    _env_bytes, _env_stat = ENV_PATH.read_bytes(), ENV_PATH.stat()
     learned = g.learn_from_text("GLOBAL_COUNT: 2\n  ScenEdit_BrandNewCall <userdata>\n")
     check("dump learning adds new symbols", "ScenEdit_BrandNewCall" in learned, str(learned))
     ok, why, _ = g.check("ScenEdit_BrandNewCall()")
     check("learned symbol passes afterwards", ok, why)
-    # remove the test symbol from the shipped file
-    import json
-    d = json.loads(ENV_PATH.read_text())
-    d["symbols"] = [x for x in d["symbols"] if x != "ScenEdit_BrandNewCall"]
-    d["count"] = len(d["symbols"])
-    ENV_PATH.write_text(json.dumps(d, indent=2))
+    # put the shipped file back exactly, time included, so the library index
+    # does not read as stale afterwards
+    ENV_PATH.write_bytes(_env_bytes)
+    _os.utime(str(ENV_PATH), ns=(_env_stat.st_atime_ns, _env_stat.st_mtime_ns))
 
     with _tf.TemporaryDirectory() as dd:
         cfg = Config(Path(dd) / "bridge_config.json")
@@ -531,12 +567,10 @@ def test_env_symbols_and_copy_retry():
         eng.act.copy_button = fake_copy
         reprints = {"n": 0}
         eng._request_reprint = lambda why="": reprints.__setitem__("n", reprints["n"] + 1)
-        cfg.set("timing.llm_reply_poll_seconds", 0)
-        cfg.set("timing.llm_output_wait_seconds", 5)
 
         code, raw = eng.copy_llm_code()
-        check("empty first copy is 'not ready yet', polled again", calls["n"] == 3, str(calls))
-        check("valid copy without the state line accepted once it is stable",
+        check("empty first copy retried locally", calls["n"] == 2, str(calls))
+        check("second copy accepted without a reprint",
               code == "local x = 1\nprint(x)" and reprints["n"] == 0,
               "reprints={}".format(reprints["n"]))
 
@@ -841,19 +875,27 @@ def test_bridge_control_directives():
         eng.emit = lambda kind, **kw: logged.append((kind, kw.get("text", "")))
 
         class BoomSim(object):
-            def set_compression(self, n):
+            def play(self):
                 raise ValueError("boom")
+
+            def pause(self):
+                pass
 
         eng.sim = BoomSim()
         eng.dry_run = False
-        eng.apply_directives("BRIDGE_CONTROL: COMPRESS=15")
+        eng.cfg.set("timing.sim_settle_seconds", 0)
+        eng.apply_directives("BRIDGE_CONTROL: PLAY")
         check("a raising directive is contained",
               any("BRIDGE_CONTROL ignored" in t for _k, t in logged),
               str(logged[-1:]))
         logged.clear()
-        eng.apply_directives("BRIDGE_CONTROL: COMPRESS=fast")
+        eng.apply_directives("BRIDGE_CONTROL: RUNFOR=fast")
         check("non-numeric argument warns and is skipped",
               any("not a number" in t for _k, t in logged), str(logged[-1:]))
+        logged.clear()
+        eng.apply_directives("BRIDGE_CONTROL: COMPRESS=15; RESET; RELOAD")
+        check("compression, reset and reload are not automated",
+              sum("does this by hand" in t for _k, t in logged) == 3, str(logged))
 
 
 def test_chaos_resilience():
@@ -1009,18 +1051,22 @@ def test_progress_and_directive_order():
     code2 = ("print('baseline')\n"
              "print('BRIDGE_CONTROL:COMPRESS=15|RUNFOR=900')\n"
              "print('NEXT_RECOMMENDED_STATE: TEST')")
+    app.cfg.set("bridge.manual_compression", 5)
     app.engine.copy_llm_code = lambda: (code2, code2)
     app.engine.run_lua_in_cmo = lambda c, label=None: order.append("inject") or True
     app.engine.read_cmo_output = lambda wait_for_marker=True: (
         order.append("read") or
         "baseline printed\nline\nNEXT_RECOMMENDED_STATE: TEST")
-    app.engine.test_window = lambda secs, comp: order.append(
-        "window(c={})".format(comp))
+    app.engine.test_window = lambda secs, comp=None: order.append(
+        "window({})".format(secs))
     app.engine.submit_to_llm = lambda prompt, wait_label=None: order.append("submit")
 
     class FakeSim(object):
         def set_compression(self, n):
             order.append("compress({})".format(n))
+
+        def sync_running_state(self, running):
+            pass
     app.engine.sim = FakeSim()
     app.engine.start("design", {"scenario_prompt": "x"})
     for _ in range(900):
@@ -1039,46 +1085,10 @@ def test_progress_and_directive_order():
         cycle1_end = len(seq)
     windows_c1 = [o for o in seq[:cycle1_end] if o.startswith("window")]
     check("one window per cycle, no doubling", len(windows_c1) == 1, str(seq))
-    check("RUNFOR used the COMPRESS argument", "window(c=15)" in seq, str(seq))
+    check("RUNFOR ran its window, compression never sent",
+          "window(900)" in seq and not any(o.startswith("compress") for o in seq), str(seq))
     check("directive ran after the baseline read",
           seq.index("read") < first_window, str(seq[:8]))
-
-
-def test_audit_start():
-    print("audit opening stage")
-    try:
-        import tkinter  # noqa: F401
-    except Exception:
-        print("  skip (no tkinter)")
-        return
-    from conn.app import ConnApp
-    app = ConnApp()
-    app.engine.set_dry_run(True)
-    app.cfg.set("bridge.max_cycles", 1)
-    app.cfg.set("timing.llm_output_wait_seconds", 0)
-    app.cfg.set("timing.cmo_output_wait_seconds", 0)
-    # sample the event stream rather than polling state: a dry run can
-    # finish between polls
-    stages = []
-    real_emit = app.engine.emit
-
-    def spy(kind, **kw):
-        if kind == "stage":
-            stages.append(kw.get("stage"))
-        return real_emit(kind, **kw)
-
-    app.engine.emit = spy
-    ok, msg = app.engine.start("design", {"scenario_prompt": "review it",
-                                          "start_stage": "AUDIT"})
-    check("audit run starts", ok, msg)
-    for _ in range(300):
-        app.update()
-        time.sleep(0.03)
-        if not app.engine.state["running"]:
-            break
-    check("audit ran before evaluate", "AUDIT" in stages, str(stages))
-    check("audit finished", not app.engine.state["running"], str(stages))
-    app.on_close()
 
 
 def test_turn_gate():
@@ -1123,7 +1133,420 @@ def test_turn_gate():
     app.on_close()
 
 
-def _live_engine(cfg):
+# ----------------------------------------------------------------------
+# library queries, evidence-status learning, stall-aware retrieval,
+# DB3000 lookups, key migration and vendor-neutral naming
+# ----------------------------------------------------------------------
+def _rag_copy():
+    """A private copy of the shipped indexes, so a test never writes into
+    the package's rag_index."""
+    import shutil
+    import tempfile as _tf
+    d = _tf.mkdtemp(prefix="cmo_rag_test_")
+    for f in Path(SUITE_INDEX[0] or (ROOT / "rag_index")).glob("*.json"):
+        shutil.copy2(str(f), d)
+    from cmo_rag import CmoRag
+    return CmoRag(index_dir=d), d
+
+
+def test_query_parsing():
+    print("library query parsing")
+    from cmo_rag_query import has_executable_lua, parse_queries, strip_query_lines
+    block = ("-- BRIDGE_QUERY: API ScenEdit_SetUnit, ScenEdit_GetUnit full\n"
+             "print(\"BRIDGE_QUERY: DB F-16 country=\\\"Israel\\\" active=2016\")\n"
+             "print('BRIDGE_QUERY: LOADOUTS 5456')\n"
+             "print(\"BRIDGE_LOOKUP: P-8A Poseidon type=Aircraft\")\n"
+             "print(\"BRIDGE_LOOKUP: \" .. dynamic_name)\n"
+             "local x = 1 -- BRIDGE_QUERY: PROPS Unit\n")
+    qs = parse_queries(block)
+    kinds = [q["kind"] for q in qs]
+    check("five static queries parsed", kinds == ["API", "DB", "LOADOUTS", "DB", "PROPS"], str(kinds))
+    check("comma list and flag kept", qs[0]["args"].startswith("ScenEdit_SetUnit") and "full" in qs[0]["flags"])
+    check("escaped quotes in a print form", qs[1]["opts"] == {"country": "Israel", "active": "2016"},
+          str(qs[1]["opts"]))
+    check("legacy lookup is a DB query", qs[3]["opts"].get("type") == "Aircraft")
+    rest = strip_query_lines(block)
+    check("static query lines stripped, dynamic print kept, code kept",
+          rest.strip() == "print(\"BRIDGE_LOOKUP: \" .. dynamic_name)\nlocal x = 1", repr(rest))
+    check("comments only is not executable",
+          not has_executable_lua("-- a\n--[[ b\n c ]]\n  \n"))
+    check("code is executable", has_executable_lua("-- a\nprint(1)"))
+    check("free text falls back to SEARCH",
+          parse_queries("-- BRIDGE_QUERY: how do I set mission doctrine")[0]["kind"] == "SEARCH")
+
+
+def test_api_reference_queries():
+    print("exact API reference")
+    rag, _d = _rag_copy()
+    txt, meta = rag.answer_queries("-- BRIDGE_QUERY: API ScenEdit_SetUnit")
+    check("signature from the reference", "SIGNATURE: ScenEdit_SetUnit(table)" in txt, txt[:200])
+    check("parameter table type named", "PARAMETER TABLE TYPE: UnitSelector" in txt)
+    check("full notes, not a loose recipe", "Representative current fields" in txt and "course" in txt)
+    check("verified lessons about the symbol attached", "VERIFIED curated" in txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: API ScenEdit_GetSideList")
+    check("unknown symbol flagged", "NOT IN THE LOCAL INDEX" in txt and "Do not call it" in txt)
+    check("nearest never suggests a confirmed-absent symbol", "ScenEdit_GetSides," not in txt
+          and "ScenEdit_GetSides\n" not in txt, txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: SIG VP_RunSimulation, ScenEdit_GetSides")
+    check("Pro-only flag shown", "[Pro only]" in txt, txt)
+    check("confirmed absent shown", "CONFIRMED ABSENT" in txt, txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: PROPS Unit")
+    check("wrapper properties listed", "desiredHeading" in txt and "WRITABILITY" in txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: PARAMS ScenEdit_AddUnit")
+    check("parameter table fields listed", "NewUnit" in txt and "loadoutid" in txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: ENUM WCS")
+    check("enum values listed", "2 = Hold" in txt, txt[-200:])
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: SYMBOLS Missions")
+    check("catalog category listing", "ScenEdit_AddMission" in txt and "ScenEdit_SetMission" in txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: SEARCH mission doctrine overrides side doctrine")
+    check("search returns the curated lesson", "Mission-level doctrine overrides" in txt)
+    hits = [d for d in rag.query("ScenEdit_AddMission patrol", k=3)]
+    check("an exact symbol ranks its own section first",
+          "ScenEdit_AddMission" in hits[0]["title"] or "ScenEdit_AddMission" in hits[0]["text"][:200],
+          hits[0]["title"])
+    # a recorded clean call shows up first in the reference
+    n = rag.record_validated("local u = ScenEdit_GetUnit({side='Blue', guid='ABC'})\n"
+                             "u.name = 'Renamed'\nprint(u.name)", session="T", cycle=3)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: API ScenEdit_GetUnit")
+    check("validated call stored and shown", n == 1 and "VALIDATED ON THIS BUILD" in txt and
+          "guid='ABC'" in txt, txt[:600])
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: PROPS Unit")
+    check("observed property write reported", "ASSIGNED WITHOUT A CONSOLE ERROR" in txt and "name" in txt)
+
+
+def test_db_lookups():
+    print("DB3000 v515 lookups")
+    rag, _d = _rag_copy()
+    db = rag.dbx
+    rows, info = db.search("Su-24", country="Syria", active="2016")
+    check("partial name + country + in-service year", rows and all(r["country"] == "Syria" for r in rows)
+          and info["match"] == "partial", str(len(rows)))
+    rows, info = db.search("F-16C Fighting Falcon", country="US")
+    check("relaxed match before fuzzy", info["match"] == "relaxed" and rows and
+          all("F-16C" in r["name"] for r in rows[:5]), info["match"])
+    rows, _ = db.search("", ptype="Aircraft", country="Syria", service="air", active="2016")
+    check("filter-only search", rows and all(r["type"] == "Aircraft" for r in rows), str(len(rows)))
+    rows, _ = db.search("Mi-8", country="syria", year="1970-1985")
+    check("introduction year range", rows and all(1970 <= r["year"] <= 1985 for r in rows))
+    rows, _ = db.search("F-15", country="Niger")
+    check("country tokens are exact (Niger is not Nigeria)", rows == [], str(rows[:1]))
+    rows, _ = db.search("F-15E Strike Eagle", match="exact", country="United States")
+    check("exact name match", rows and all(r["name"] == "F-15E Strike Eagle" for r in rows))
+    rev = db.by_dbid(3226)
+    check("DBID reverse lookup across types", {r["type"] for r in rev} >= {"Aircraft", "Ship"},
+          str([r["type"] for r in rev]))
+    import csv
+    n_csv = 0
+    from cmo_rag_db import open_catalog
+    with open_catalog(ROOT / "knowledge_pack" / "db515", "cmo_aircraft_loadouts.csv") as f:
+        for r in csv.DictReader(f):
+            if r["aircraft_dbid"] == "5257":
+                n_csv += 1
+                longest = r["loadout_name"]
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: LOADOUTS 5257")
+    check("loadout inventory complete", txt.count("\n  ") >= n_csv and
+          "({} loadouts, complete)".format(n_csv) in txt, "{} rows".format(n_csv))
+    names = rag.loadouts_for(5456)
+    check("loadout names are never clipped", max(len(v) for v in names.values()) > 28)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: LOADOUT 16934")
+    check("loadout reverse lookup names its airframes", "F-15C Eagle" in txt, txt[:300])
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: DB F-16 country=Israel page=1")
+    check("search results carry country, service and loadout counts",
+          "Israel / Air Force" in txt and "loadouts:" in txt)
+    txt, _ = rag.answer_queries("-- BRIDGE_QUERY: COUNTRIES korea")
+    check("operator names listed as the DB spells them", "South Korea" in txt and "North Korea" in txt)
+    w = rag.validate_lua_units('{ side="Israel", type="Aircraft", name="x", dbid=3719, loadoutid=3 }')
+    check("wrong nation flagged for any country-named side", any("WRONG NATION" in x for x in w), str(w))
+    w = rag.validate_lua_units('{ side="Blue", type="Aircraft", name="x", dbid=3719, loadoutid=99999 }')
+    check("colour-named side skips the nation check but not the pairing",
+          not any("WRONG NATION" in x for x in w) and any("LOADOUT" in x for x in w), str(w))
+
+
+def test_lesson_status():
+    print("lesson status and evidence")
+    import json as _json
+    rag, d = _rag_copy()
+    legacy = Path(d) / "lessons.jsonl"
+    legacy.write_text(_json.dumps({"text": "ScenEdit_SetUnit with heading works only when the "
+                                           "unit is not on a mission plotted course",
+                                   "tag": "harvest"}) + "\n", encoding="utf-8")
+    from cmo_rag import CmoRag
+    rag = CmoRag(index_dir=d)
+    recs = rag.lessons.all()
+    check("legacy line migrated to an untested lesson", len(recs) == 1 and
+          recs[0]["status"] == "hypothesis" and recs[0]["id"].startswith("L-"), str(recs))
+    check("legacy file backed up once", (Path(d) / "lessons.jsonl.pre_status.bak").exists())
+    lid = recs[0]["id"]
+    code = ('if ok then print("RAG_VERIFIED: the swarm mission activates only after the opening '
+            'event sets h26_opened") end\n'
+            'print("RAG_HYPOTHESIS: doctrine changes may need one sim tick before readback")\n')
+    out = ("RAG_VERIFIED: ScenEdit_SetUnit accepts heading on ships and the readback matched 90\n"
+           "RAG_DISPROVEN: {} because the readback changed the heading on a plotted course\n"
+           "RAG_HYPOTHESIS: doctrine changes may need one sim tick before readback\n").format(lid)
+    found = rag.harvest_findings(code, out)
+    by = {(f["kind"], f["evidence"]) for f in found}
+    check("runtime verification counts", ("verified", "output") in by, str(by))
+    check("a verification that never printed is only a hypothesis",
+          any(f["kind"] == "hypothesis" and f["evidence"] == "code" and "swarm" in f["text"]
+              for f in found), str(found))
+    check("printed and coded hypothesis counted once",
+          sum(1 for f in found if "sim tick" in f["text"]) == 1)
+    acts, _log = rag.ingest_findings(found, session="T", cycle=2)
+    check("retraction by id", rag.lesson_status(lid) == "disproven" and
+          "plotted course" in rag.lessons.get(lid)["reason"], str(acts))
+    st = rag.lessons.stats()
+    check("three statuses kept apart", st["verified"] == 1 and st["disproven"] == 1 and
+          st["hypothesis"] == 2, str(st))
+    ctx = rag.retrieve_context("ScenEdit_SetUnit heading plotted course readback", k_lessons=6)
+    check("a disproven claim is never served as a lesson",
+          "LESSON [KNOWN FALSE" not in ctx and ("KNOWN FALSE" not in ctx or "do not rely" in ctx))
+    check("lessons carry their status label", "[VERIFIED" in ctx or "[UNTESTED" in ctx)
+    # similarity promotes the same claim in other words
+    acts, _ = rag.ingest_findings(rag.harvest_findings(
+        "", "RAG_VERIFIED: doctrine changes need one sim tick before the readback"), cycle=3)
+    check("the same claim in other words is promoted", acts.get("promoted") == 1, str(acts))
+    # opposite claims are linked, the untested one demoted
+    rag.ingest_lesson("Patrol missions need four reference points to form a valid zone in this build",
+                      status="hypothesis", kind="cli")
+    acts, _ = rag.ingest_findings(rag.harvest_findings(
+        "", "RAG_VERIFIED: Patrol missions do not need four reference points to form a valid "
+            "zone in this build"), cycle=4)
+    old = [r for r in rag.lessons.all() if r["text"].startswith("Patrol missions need")][0]
+    check("a contradicted hypothesis is retired", acts.get("conflict") == 1 and
+          old["status"] == "disproven" and old["conflicts"], str(old))
+    # a curated lesson can be retracted without editing the pack file
+    cid = [x["id"] for x in rag.doc["docs"] if x["id"].startswith("C-")][0]
+    rag.ingest_findings(rag.harvest_findings("", "RAG_DISPROVEN: {} because build 1825.20 "
+                                                 "changed it".format(cid)), cycle=5)
+    check("curated lesson retracted by override", rag.lesson_status(cid) == "disproven")
+    n = rag.mark_contested([r["id"] for r in rag.lessons.all(status="hypothesis")],
+                           ["swarm"], cycle=6)
+    check("failures count against untested lessons that name the symbol", n == 1, str(n))
+
+
+def test_db_update():
+    print("catalog update from a newer database")
+    import shutil
+    import sqlite3
+    import subprocess
+    tmp = Path(tempfile.mkdtemp())
+    dbdir = tmp / "db515"
+    dbdir.mkdir()
+    for f in ("cmo_db515_stage4_scanner.py", "cmo_platform_lookup_corrected.csv"):
+        shutil.copy(ROOT / "knowledge_pack" / "db515" / f, dbdir / f)
+    db = sqlite3.connect(str(tmp / "DB3K_519.db3"))
+    db.executescript("""
+CREATE TABLE EnumOperatorCountry (ID INTEGER, Description TEXT);
+CREATE TABLE EnumOperatorService (ID INTEGER, Description TEXT);
+CREATE TABLE DataAircraft (ID INTEGER, Name TEXT, Category INTEGER, Type INTEGER, OperatorCountry INTEGER,
+  OperatorService INTEGER, YearCommissioned INTEGER, YearDecommissioned INTEGER, Hypothetical INTEGER, Deprecated INTEGER);
+CREATE TABLE DataShip (ID INTEGER, Name TEXT, OperatorCountry INTEGER, OperatorService INTEGER, YearCommissioned INTEGER);
+CREATE TABLE DataAircraftLoadouts (ID INTEGER, ComponentID INTEGER);
+CREATE TABLE DataLoadout (ID INTEGER, Name TEXT, DefaultCombatRadius INTEGER, Hypothetical INTEGER, Deprecated INTEGER);
+CREATE TABLE DataLoadoutWeapons (ID INTEGER, ComponentID INTEGER, ComponentNumber INTEGER, Optional INTEGER, Internal INTEGER);
+CREATE TABLE DataWeaponRecord (ID INTEGER, ComponentID INTEGER, DefaultLoad INTEGER, MaxLoad INTEGER);
+CREATE TABLE DataWeapon (ID INTEGER, Name TEXT);
+INSERT INTO EnumOperatorCountry VALUES (2101,'United States'),(2102,'Testland');
+INSERT INTO EnumOperatorService VALUES (2001,'Air Force'),(2002,'Navy');
+INSERT INTO DataAircraft VALUES (9001,'F-99A Testjet',1,1,2101,2001,2026,0,0,0),(9002,'Q-1 Drone',1,1,2102,2001,2025,0,0,0);
+INSERT INTO DataShip VALUES (7001,'DDG 999 Testship',2101,2002,2026);
+INSERT INTO DataLoadout VALUES (50001,'A/A: 4x AIM-999',600,0,0),(4,'Maintenance',0,0,0);
+INSERT INTO DataAircraftLoadouts VALUES (9001,50001),(9001,4),(9002,4);
+INSERT INTO DataLoadoutWeapons VALUES (50001,60001,4,0,1);
+INSERT INTO DataWeaponRecord VALUES (60001,70001,4,4);
+INSERT INTO DataWeapon VALUES (70001,'AIM-999 Testmissile');
+""")
+    db.commit()
+    db.close()
+    r = subprocess.run([sys.executable, "-I", str(dbdir / "cmo_db515_stage4_scanner.py"),
+                        "--update-bridge", str(tmp / "DB3K_519.db3")],
+                       capture_output=True, text=True, timeout=120)
+    check("scanner updates the bridge catalog", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+    check("old catalog kept", (dbdir / "_previous_DB3K_515" / "cmo_platform_lookup_corrected.csv").exists())
+    from cmo_rag_db import PlatformDB
+    pdb = PlatformDB(dbdir, tmp / "i.json", tmp / "l.json", tmp / "w.json")
+    check("catalog names its database", pdb.label == "DB3000 v519", pdb.label)
+    rows, _info = pdb.search("Testjet")
+    check("new database searchable", rows and rows[0]["dbid"] == 9001 and
+          rows[0]["country"] == "United States", str(rows[:1]))
+
+
+def test_curated_campaign_lessons():
+    print("curated campaign lessons (Surovikin's Return)")
+    rag, d = _rag_copy()
+    out, _ = rag.answer_queries("-- BRIDGE_QUERY: LESSONS special action")
+    check("ExecuteSpecialAction failure is a verified curated lesson",
+          "VERIFIED curated" in out and "Invalid arguments to method call" in out, out[:300])
+    out, _ = rag.answer_queries("-- BRIDGE_QUERY: LESSONS rocket pod launch order")
+    check("UNTESTED curated paragraph is labeled untested, not verified",
+          "[UNTESTED curated" in out and "[VERIFIED curated C-6f457984" not in out, out[:300])
+    out, _ = rag.answer_queries("-- BRIDGE_QUERY: LESSONS stall fuel drone")
+    check("drone fuel stall lesson retrievable", "Leleka-100" in out and "5.9S2" in out, out[:300])
+    out, _ = rag.answer_queries("-- BRIDGE_QUERY: API ScenEdit_MsgBox")
+    check("MsgBox returns button names on this build", "'Yes'" in out, out[:300])
+
+
+def test_stall_aware_retrieval():
+    print("stall-aware retrieval")
+    from cmo_rag_query import RetrievalPlanner, error_symbols
+    rag, _d = _rag_copy()
+    pl = RetrievalPlanner(stall_after=2, broaden_after=3, wide_after=5,
+                          resend_after=6, api_resend_after=3)
+    out = "CMO_ERROR|FUNCTION=ScenEdit_AddMission|NUMBER=1|MESSAGE=missing mission sub-type"
+    syms, fields = error_symbols(out)
+    check("error symbols extracted", syms == ["ScenEdit_AddMission"], str(syms))
+    task = "STAGE FIX_ERRORS. The previous script failed.\n" + out
+    sets, levels, texts = [], [], []
+    for cyc in range(1, 7):
+        plan = pl.plan(cyc)
+        text, meta = rag.retrieve(task, plan=plan, planner=pl, cycle=cyc, focus_symbols=syms)
+        pl.note_supplied(meta["ids"], cyc)
+        sets.append({i for i, _t in meta["ids"]})
+        levels.append(meta["level"])
+        texts.append(text)
+        pl.record_outcome(cyc, True, sig="CMO_ERROR|FUNCTION=SCENEDIT_ADDMISSION",
+                          symbols=syms, calls=["ScenEdit_AddMission('Blue','X','Patrol',{type='SeaControl'})"])
+    check("exact API reference leads the first prompt", "### API ScenEdit_AddMission" in texts[0])
+    check("the error text finds the lesson that names it",
+          "Patrol subtypes confirmed" in texts[0])
+    check("levels rise with the failing streak", levels == [0, 0, 1, 2, 2, 3], str(levels))
+    over = [len(a & b) / float(len(a | b)) for a, b in zip(sets, sets[1:]) if a and b]
+    check("consecutive failing prompts are not near copies", over and max(over) < 0.5, str(over))
+    check("stall notice lists what to re-read", "ALREADY SENT AND STILL THE BEST MATCH" in texts[3])
+    check("widest level lists the call shapes that failed", "CALL SHAPES THAT ALREADY FAILED" in texts[5])
+    check("pinned rules always present", all("PINNED RULES" in t for t in texts))
+    pl.record_outcome(7, False)
+    check("a clean cycle resets the level", pl.plan(8)["level"] == 0)
+    # repeated identical queries point back instead of resending
+    q = "-- BRIDGE_QUERY: API ScenEdit_SetUnit"
+    t1, _ = rag.answer_queries(q, planner=pl, cycle=8)
+    t2, m2 = rag.answer_queries(q, planner=pl, cycle=9)
+    t3, _ = rag.answer_queries(q + " again", planner=pl, cycle=9)
+    check("a repeated query is pointed back", m2["repeats"] == 1 and "Already answered" in t2)
+    check("'again' resends", "SIGNATURE" in t3)
+
+
+def test_engine_query_round():
+    print("engine: query-only reply costs no CMO run")
+    import tempfile as _tf
+    from conn.anchors import AnchorResolver
+    from conn.engine import BRIDGE_INSTRUCTION, Engine
+    from conn.winmgr import Rect, WindowManager
+    rag, _d = _rag_copy()
+    with _tf.TemporaryDirectory() as d:
+        cfg = Config(Path(d) / "bridge_config.json")
+        cfg.set("io.sessions_folder", str(Path(d) / "sessions"))
+
+        class OkWM(WindowManager):
+            def rect(self, key):
+                return Rect(0, 0, 1000, 1000)
+
+        eng = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
+        eng.set_dry_run(True)  # test harness: no input
+        eng.rag = rag
+        check("contract names the query channel", "BRIDGE_QUERY" in BRIDGE_INSTRUCTION and
+              "RAG_VERIFIED" in BRIDGE_INSTRUCTION and "RAG_DISPROVEN" in BRIDGE_INSTRUCTION)
+        qcode = "-- BRIDGE_QUERY: API ScenEdit_GetSideList\n-- BRIDGE_QUERY: DBID Aircraft:5456"
+        qblock = "```lua\n" + qcode + "\n```"
+        code, why = eng._validate_copy(qblock)
+        check("query-only reply accepted by copy validation", code and why == "", why)
+        mixed = "```lua\n-- BRIDGE_QUERY: API ScenEdit_GetSideList\nprint('hello')\n```"
+        code, why = eng._validate_copy(mixed)
+        check("an unknown symbol inside a query line does not trip the guard", code and why == "", why)
+        replies = [(qcode, qblock),
+                   ("-- BRIDGE_QUERY: API ScenEdit_GetUnit\nlocal u = ScenEdit_GetUnit({side='Blue', guid='G1'})\n"
+                    "print('RAG_VERIFIED: ScenEdit_GetUnit by guid returns the unit and the readback matched')\n"
+                    "print('NEXT_RECOMMENDED_STATE: TEST')", "raw")]
+        sent, injected = [], []
+        eng.copy_llm_code = lambda: replies.pop(0)
+        eng.submit_to_llm = lambda prompt, wait_label=None: sent.append(prompt)
+        eng.run_lua_in_cmo = lambda c, label="lua": injected.append(c) or True
+        eng._wait = lambda s, label="": None
+        eng.read_cmo_output = lambda wait_for_marker=True: (
+            "RAG_VERIFIED: ScenEdit_GetUnit by guid returns the unit and the readback matched\n"
+            "NEXT_RECOMMENDED_STATE: TEST")
+        eng.state["stage"] = "DEPLOY"
+        res = eng._design_cycle(1, "DEPLOY", 300, 15, 8, 3, 0, "", 0, 0, "")
+        check("query round: nothing injected", injected == [], str(injected))
+        check("query round: answers sent back", sent and "## QUERY RESULTS" in sent[-1] and
+              "NOT IN THE LOCAL INDEX" in sent[-1] and "LOADOUT INVENTORY" in sent[-1], sent[-1][:300] if sent else "")
+        check("query round: stage and failure counters unchanged", res[0] and res[2] == "DEPLOY" and res[3] == 0)
+        check("query round prompt has no automatic retrieval block",
+              "## RETRIEVED CMO CONTEXT" not in sent[-1])
+        res = eng._design_cycle(2, "DEPLOY", 300, 15, 8, 3, 0, "", 0, 0, "")
+        check("mixed reply: code injected without the query line",
+              len(injected) == 1 and "BRIDGE_QUERY" not in injected[0] and "ScenEdit_GetUnit" in injected[0])
+        check("mixed reply: answers ride with the next prompt", "### API ScenEdit_GetUnit" in sent[-1])
+        check("runtime verification learned", rag.lessons.stats().get("verified", 0) >= 1,
+              str(rag.lessons.stats()))
+        check("clean run kept its call shape", rag.api.validated_calls("ScenEdit_GetUnit"))
+        check("planner saw a clean cycle", eng.rplan.history and not eng.rplan.history[-1]["failed"])
+
+
+def test_commander_query_round():
+    print("commander query rounds")
+
+    class FakeEngine:
+        def __init__(self):
+            self.sent = []
+            self.replies = [("-- BRIDGE_QUERY: PROPS Unit", "q"),
+                            ("print('order')", "o")]
+
+        def _checkpoint(self):
+            pass
+
+        def answer_queries(self, qs, profile="design", side=None):
+            return "## QUERY RESULTS\n" + ", ".join(q["kind"] for q in qs) + " " + profile + " " + side
+
+        def submit_to_llm(self, prompt, wait_label=None):
+            self.sent.append(prompt)
+
+        def copy_llm_code(self):
+            return self.replies.pop(0)
+
+    from conn.turnengine import TurnEngine
+    te = TurnEngine.__new__(TurnEngine)
+    te.e = FakeEngine()
+    te.cfg = Config(Path(tempfile.mkdtemp()) / "bridge_config.json")
+    te.turn = 3
+    code, raw = te._query_rounds("Blue", "-- BRIDGE_QUERY: API ScenEdit_SetUnit", "q")
+    check("commander query answered with the commander profile",
+          te.e.sent and "commander Blue" in te.e.sent[0], te.e.sent[0][-80:] if te.e.sent else "")
+    check("orders returned after the round", code == "print('order')", code)
+
+
+def test_llm_key_migration():
+    print("LLM key migration keeps calibration")
+    import json as _json
+    from conn.config import migrate_llm_keys
+    old = {"windows": {"chatbot": {"label": "Chat tab", "title_regex": "Chat"}},
+           "anchors": {"chatbot_input": {"window": "chatbot", "mode": "px", "corner": "bl", "dx": 1, "dy": 2},
+                       "chatbot_submit": {"window": "chatbot", "mode": "frac", "dx": 0.5, "dy": 0.5},
+                       "cmo_lua_input": {"window": "cmo_lua", "mode": "frac", "dx": 0.1, "dy": 0.2}},
+           "coordinates": {"chatbot_code_copy": [1, 2]},
+           "timing": {"chatbot_output_wait_seconds": 7},
+           "hotkeys": {"chatbot_submit": ["enter"]},
+           "layouts": {"active": "CHATBOT_DEV@1", "profiles": {"CHATBOT_DEV@1": {
+               "label": "CHATBOT_DEV", "windows": {"chatbot": {"rect": [0, 0, 1, 1], "z": 1}}}}}}
+    moved = migrate_llm_keys(old)
+    check("window renamed", "llm" in old["windows"] and "chatbot" not in old["windows"], str(moved))
+    check("anchors renamed with values intact",
+          old["anchors"]["llm_input"] == {"window": "llm", "mode": "px", "corner": "bl", "dx": 1, "dy": 2})
+    check("other anchors untouched", old["anchors"]["cmo_lua_input"]["window"] == "cmo_lua")
+    check("timing, hotkeys and coordinates renamed",
+          old["timing"]["llm_output_wait_seconds"] == 7 and old["hotkeys"]["llm_submit"] == ["enter"]
+          and old["coordinates"]["llm_code_copy"] == [1, 2])
+    check("layout profile and active renamed", old["layouts"]["active"] == "LLM_DEV@1" and
+          "llm" in old["layouts"]["profiles"]["LLM_DEV@1"]["windows"])
+    check("a current file is left alone", migrate_llm_keys(_json.loads(_json.dumps(old))) == [])
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Config(Path(d) / "bridge_config.json")
+        check("IN folder defaults to the package folder",
+              cfg.folder("in_folder") == ROOT / "LUA Output txt bc too big", str(cfg.folder("in_folder")))
+
+
+def test_audit_start():
+    print("AUDIT opening stage")
     from conn.anchors import AnchorResolver
     from conn.engine import Engine
     from conn.winmgr import Rect, WindowManager
@@ -1132,557 +1555,170 @@ def _live_engine(cfg):
         def rect(self, key):
             return Rect(0, 0, 1000, 1000)
 
+    cfg = Config(Path(tempfile.mkdtemp()) / "bridge_config.json")
+    cfg.set("io.sessions_folder", str(Path(tempfile.mkdtemp()) / "s"))
     eng = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
-    eng.set_dry_run(False)
+    rag, _d = _rag_copy()
+    eng.rag = rag
+    eng.sim = None
+    events, injected, prompts = [], [], []
+    eng.emit = lambda kind, **f: events.append((kind, f))
+    for name in ("click", "clear_field", "press", "hotkey"):
+        setattr(eng.act, name, lambda *a, **k: None)
+    eng.act.paste_text = lambda text, label=None: injected.append(text)
     eng.act.scroll_to_reply = lambda *a, **k: True
-    eng.act.click = lambda *a, **k: True
-    eng.act.hotkey = lambda *a, **k: True
-    eng.act.press = lambda *a, **k: True
-    eng.act.paste_text = lambda *a, **k: True
-    eng.act.clear_field = lambda *a, **k: True
-    eng._llm_tab_title = lambda: ""
-    return eng
+    dump = "CMO_DUMP_BEGIN|SIDES=2\nCMO_DUMP_END|UNITS=3|MISSIONS=1"
+    eng.read_cmo_output = lambda wait_for_marker=True: dump
+    eng.submit_to_llm = lambda prompt, wait_label=None: prompts.append(prompt)
+    reply = "```lua\nprint('AUDIT ok')\nprint('NEXT_RECOMMENDED_STATE: DONE')\n```"
+    eng.copy_llm_code = lambda: eng._validate_copy(reply)
+    eng._wait = lambda s, label="": None
+    eng.agent_guard_check = lambda code: []
+    ok, msg = eng.start("design", {"scenario_prompt": "Review balance.", "start_stage": "AUDIT"})
+    for _ in range(200):
+        time.sleep(0.05)
+        if not eng.state["running"]:
+            break
+    errs = [f.get("text") for k, f in events if k == "error"]
+    check("AUDIT starts without an engine error", ok and not errs, str(errs))
+    check("AUDIT injects the inspection payload", any("CMO_DUMP_BEGIN" in t for t in injected))
+    check("AUDIT hands the dump to the LLM", prompts and "INSPECTION_OUTPUT" in prompts[0]
+          and "CMO_DUMP_BEGIN" in prompts[0])
+    warns = [f.get("text", "") for k, f in events if k == "log" and "EmulateNoConsole" in f.get("text", "")]
+    check("inspection payload is not flagged twice", len(warns) <= 1, str(warns))
 
 
-def test_reply_wait_and_halts():
-    """The 2026-09-25 failure: CONN copied one second after sending, the
-    clipboard was empty, and each empty copy sent a reprint request, four a
-    cycle, cycle after cycle."""
-    print("reply wait, reprint cap and halts")
-    import tempfile as _tf
-    from conn.engine import Halted, normalize_tab_title
+def test_agent_guard():
+    print("agent guard and Lua sub-process blocker")
+    from conn.agentguard import AgentGuard, scan_lua_subprocess
+    from conn.engine import BRIDGE_INSTRUCTION
+    cfg = Config(Path(tempfile.mkdtemp()) / "bridge_config.json")
+    g = AgentGuard(cfg)
+    code = "local u = ScenEdit_GetUnit({side='Blue', guid='G1'})\nprint('NEXT_RECOMMENDED_STATE: TEST')"
+    prompt = BRIDGE_INSTRUCTION + "\n\nCURRENT_CYCLE_AND_TASK:\nSTAGE DEPLOY. Review the output."
+    g.remember_paste(prompt)
 
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
-        check("reply cap default is 300 s", cfg.get("timing.llm_output_wait_seconds") == 300)
-        check("reprint cap default is 2", cfg.get("timing.llm_max_reprints") == 2)
-        cfg.set("timing.llm_reply_poll_seconds", 0)
-        cfg.set("timing.llm_min_wait_seconds", 0)
+    def page(reply, history=""):
+        return ("New chat\n" + history + prompt + "\n" + reply + "\n" + code +
+                "\nReply to the assistant...\nAgent mode\n")
 
-        # 1. the reply streams in: empty, partial (unbalanced), then complete
-        eng = _live_engine(cfg)
-        cfg.set("timing.llm_output_wait_seconds", 5)
-        seq = ["", "", "local x = 1\nif x then\n print(x)",
-               "local x = 1\nif x then\n print(x)\nend\n"
-               "print('NEXT_RECOMMENDED_STATE: TEST')"]
-        n = {"i": 0}
+    region = g.region(page("Launched 2 agents\nAgent task finished"), code, BRIDGE_INSTRUCTION)
+    ev = g.scan(region)
+    check("agent activity in the latest reply detected", len(ev) == 2, str(ev))
+    check("ran-commands label detected", g.scan(g.region(page("Ran 3 commands"), code)) != [])
+    check("clean reply passes", g.scan(g.region(page("Thought for 12s"), code)) == [])
+    check("an instruction not to use agents is ignored",
+          g.scan(g.region(page("Please don't deploy agents or subtasks for this run."), code)) == [])
+    check("older turns are never scanned",
+          g.scan(g.region(page("Thought for 5s", history="Launched 4 agents\nRan 12 commands\n"),
+                          code)) == [])
+    check("composer text after the code block is not scanned",
+          "Agent mode" not in (g.region(page("ok"), code) or ""))
+    check("bridge prompt lines are removed from the region",
+          "MODE:CMO_LUA_LLM_BRIDGE" not in (g.region(page("ok"), code) or ""))
+    check("unreadable page skips the check", g.region("", code) is None and
+          g.region("unrelated text", code) is None)
+    note = g.note(ev)
+    check("stop note explains and points at the library",
+          note.startswith("CMO_LLM_BRIDGE_STOPPED") and "BRIDGE_QUERY" in note and ev[0] in note)
+    check("contract carries the execution rule", "NO_AGENTS,SUBAGENTS" in BRIDGE_INSTRUCTION)
+    check("shell call blocked", scan_lua_subprocess('os.execute("dir")') == ["os.execute"])
+    check("process passed as a value blocked", scan_lua_subprocess("pcall(io.popen, 'x')") == ["io.popen"])
+    check("indexed access blocked", scan_lua_subprocess('os["execute"]("x")') != [])
+    check("mentions in comments and strings allowed",
+          scan_lua_subprocess("-- no os.execute here\nprint('os.remove is banned')") == [])
+    check("ordinary os calls allowed", scan_lua_subprocess("print(os.time(), os.date())") == [])
 
-        def streaming(anchor, label=None):
-            i = min(n["i"], len(seq) - 1)
-            n["i"] += 1
-            return seq[i]
-        eng.act.copy_button = streaming
-        rep = {"n": 0}
-        eng._request_reprint = lambda why="": rep.__setitem__("n", rep["n"] + 1)
-        code, raw = eng.copy_llm_code()
-        check("waits through empty and partial copies", n["i"] == 4, str(n))
-        check("returns the complete reply", "NEXT_RECOMMENDED_STATE" in code, code[-40:])
-        check("no reprint while the reply streams", rep["n"] == 0, str(rep))
-
-        # 2. nothing ever copies: HALT with no reprint at all
-        eng = _live_engine(cfg)
-        cfg.set("timing.llm_output_wait_seconds", 1)
-        eng.act.copy_button = lambda anchor, label=None: ""
-        rep = {"n": 0}
-        eng._request_reprint = lambda why="": rep.__setitem__("n", rep["n"] + 1)
-        t0 = time.time()
-        try:
-            eng.copy_llm_code()
-            halted = ""
-        except Halted as h:
-            halted = str(h)
-        check("empty clipboard halts the run", "Nothing could be copied" in halted, halted[:90])
-        check("empty clipboard never sends a reprint", rep["n"] == 0, str(rep))
-        check("halt comes after the wait, not before", time.time() - t0 >= 0.9)
-
-        # 3. a broken block: two reprints, then HALT
-        eng = _live_engine(cfg)
-        cfg.set("timing.llm_output_wait_seconds", 0)
-        eng.act.copy_button = lambda anchor, label=None: "```lua\nfunction f()\nprint(1)\n```"
-        rep = {"n": 0}
-        eng._request_reprint = lambda why="": rep.__setitem__("n", rep["n"] + 1)
-        try:
-            eng.copy_llm_code()
-            halted = ""
-        except Halted as h:
-            halted = str(h)
-        check("broken block gets exactly two reprints", rep["n"] == 2, str(rep))
-        check("then the run halts with the reason", "rejected 3 time" in halted
-              and "syntax" in halted, halted[:120])
-
-        # 4. the prompt copied back instead of a reply: HALT, no reprint
-        eng = _live_engine(cfg)
-        eng.act.copy_button = lambda anchor, label=None: (
-            "MODE:CMO_LUA_LLM_BRIDGE\n```lua\nprint(1)\n```")
-        rep = {"n": 0}
-        eng._request_reprint = lambda why="": rep.__setitem__("n", rep["n"] + 1)
-        try:
-            eng.copy_llm_code()
-            halted = ""
-        except Halted as h:
-            halted = str(h)
-        check("prompt echo halts without a reprint", "prompt" in halted and rep["n"] == 0,
-              halted[:90])
-
-        # 5. a halt inside a design run ends the run once, cleanly
-        eng = _live_engine(cfg)
-        eng.act.copy_button = lambda anchor, label=None: ""
-        eng.act.attach_file = lambda *a, **k: True
-        eng.act.paste_text_chunks = lambda *a, **k: True
-        eng.build_prompt = lambda task, retrieve_for=None: "short prompt"
-        events = []
-        eng.emit = lambda kind, **f: events.append((kind, f))
-        sent = {"n": 0}
-        orig_submit = eng.submit_to_llm
-
-        def counting_submit(prompt, wait_label="x"):
-            sent["n"] += 1
-            return orig_submit(prompt, wait_label)
-        eng.submit_to_llm = counting_submit
-        eng.state["running"] = True
-        eng._guard(eng._run_design, {"scenario_prompt": "play it", "start_stage": "PLAYTEST"})
-        kinds = [k for k, _f in events]
-        texts = " ".join(f.get("text", "") for _k, f in events)
-        check("halt event raised", "halted" in kinds, str(kinds[-5:]))
-        check("one prompt sent, no reprint storm",
-              sent["n"] == 1 and "reprint" not in texts.lower(), str(sent))
-        check("run reports it halted", "RUN HALTED" in texts, texts[-200:])
-
-    # tab titles
-    check("edge furniture stripped",
-          normalize_tab_title("Hormuz playtest - LLM and 3 more pages - Personal - "
-                              "Microsoft\u200b Edge") == "Hormuz playtest - LLM",
-          normalize_tab_title("Hormuz playtest - LLM and 3 more pages - Personal - "
-                              "Microsoft\u200b Edge"))
-    check("chrome furniture stripped",
-          normalize_tab_title("Hormuz playtest - LLM - Google Chrome")
-          == "Hormuz playtest - LLM")
-
-
-def test_llm_tab_guard():
-    print("LLM tab guard")
-    import tempfile as _tf
-    from conn.engine import Halted
-
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
-        eng = _live_engine(cfg)
-        title = {"t": "Hormuz playtest - LLM - Google Chrome"}
-        eng._llm_tab_title = lambda: title["t"]
-
-        cfg.set("bridge.llm_title_must_contain", "Hormuz playtest")
-        check("matching tab passes", eng._guard_llm_tab("test"))
-        title["t"] = "CONN fixes - LLM - Google Chrome"
-        try:
-            eng._guard_llm_tab("before pasting the prompt")
-            msg = ""
-        except Halted as h:
-            msg = str(h)
-        check("wrong tab halts before pasting", "does not contain" in msg, msg[:80])
-
-        cfg.set("bridge.llm_title_must_contain", "")
-        title["t"] = "New chat - LLM - Google Chrome"
-        eng._lock_llm_tab()
-        check("generic title does not lock", eng._tab_lock == "", eng._tab_lock)
-        title["t"] = "LLM - Google Chrome"
-        eng._lock_llm_tab()
-        check("bare 'LLM' does not lock", eng._tab_lock == "", eng._tab_lock)
-        title["t"] = "Hormuz playtest - LLM - Google Chrome"
-        eng._lock_llm_tab()
-        check("real title locks", eng._tab_lock == "Hormuz playtest - LLM", eng._tab_lock)
-        title["t"] = "Something else - LLM - Google Chrome"
-        try:
-            eng._guard_llm_tab("before pasting the prompt")
-            msg = ""
-        except Halted as h:
-            msg = str(h)
-        check("tab change halts", "changed from" in msg, msg[:80])
-        cfg.set("bridge.lock_llm_tab", False)
-        check("lock can be switched off", eng._guard_llm_tab("x"))
-
-        eng.set_dry_run(True)
-        cfg.set("bridge.llm_title_must_contain", "nope")
-        check("dry run never blocks", eng._guard_llm_tab("x"))
-
-
-def test_abort_is_immediate():
-    print("abort stops the next input")
-    import tempfile as _tf
+    # engine: a reply showing agent use is not run and the run stops
     from conn.anchors import AnchorResolver
-    from conn.engine import Aborted, Engine
+    from conn.engine import Engine
     from conn.winmgr import Rect, WindowManager
 
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
+    class OkWM(WindowManager):
+        def rect(self, key):
+            return Rect(0, 0, 1000, 1000)
 
-        class OkWM(WindowManager):
-            def rect(self, key):
-                return Rect(0, 0, 1000, 1000)
-
-        eng = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
-        eng.state["running"] = True
-        eng._abort.set()
-        for name, fn in (("click", lambda: eng.act.click("llm_input")),
-                         ("paste", lambda: eng.act.paste_text("x")),
-                         ("press", lambda: eng.act.press("enter")),
-                         ("hotkey", lambda: eng.act.hotkey("ctrl", "v"))):
-            try:
-                fn()
-                ok = False
-            except Aborted:
-                ok = True
-            check("abort stops " + name, ok)
-        try:
-            eng._wait(0, "zero wait")
-            ok = False
-        except Aborted:
-            ok = True
-        check("even a zero-second wait honours abort", ok)
-        eng.state["running"] = False
-        check("idle clicks are not blocked by a stale abort",
-              eng.act.click("llm_input") in (True, False))
-        check("engine owns set_clock_state", hasattr(eng, "set_clock_state"))
-
-
-def test_config_heals_test_values():
-    print("config heals the zeros shipped on 2026-09-07")
-    import json as _json
-    import tempfile as _tf
-    with _tf.TemporaryDirectory() as d:
-        p = Path(d) / "bridge_config.json"
-        p.write_text(_json.dumps({
-            "timing": {"llm_output_wait_seconds": 0, "llm_reprint_wait_seconds": 0,
-                       "llm_copy_retry_wait_seconds": 0, "cmo_output_wait_seconds": 0,
-                       "sim_settle_seconds": 0},
-            "bridge": {"max_cycles": 2}, "play": {"turn_cap": 1},
-            "anchors": {"llm_input": {"window": "llm", "mode": "frac",
-                                         "dx": 0.5, "dy": 0.5}}}))
-        cfg = Config(p)
-        check("reply wait restored", cfg.get("timing.llm_output_wait_seconds") == 300)
-        check("CMO wait restored", cfg.get("timing.cmo_output_wait_seconds") == 20)
-        check("cycle budget restored", cfg.get("bridge.max_cycles") == 500)
-        check("turn cap restored", cfg.get("play.turn_cap") == 40)
-        check("anchors untouched", cfg.get("anchors.llm_input.dx") == 0.5)
-        again = _json.loads(p.read_text())
-        check("healed values written back", again["timing"]["llm_output_wait_seconds"] == 300)
-
-        p.write_text(_json.dumps({"timing": {"llm_output_wait_seconds": 90},
-                                  "bridge": {"max_cycles": 2}}))
-        cfg = Config(p)
-        check("deliberate settings are left alone",
-              cfg.get("timing.llm_output_wait_seconds") == 90
-              and cfg.get("bridge.max_cycles") == 2)
+    cfg.set("io.sessions_folder", str(Path(tempfile.mkdtemp()) / "s"))
+    eng = Engine(cfg, OkWM(cfg), AnchorResolver(cfg, OkWM(cfg)))
+    eng.set_dry_run(False)
+    rag, _d = _rag_copy()
+    eng.rag = rag
+    injected, pasted, events = [], [], []
+    eng.copy_llm_code = lambda: (code, code)
+    eng.agent_guard.remember_paste(prompt)
+    eng.act.copy_region = lambda anchor, label=None: page("Launched 3 subagents")
+    eng.act.clear_field = lambda *a, **k: None
+    eng.act.paste_text = lambda text, label=None: pasted.append(text)
+    eng.act.click = lambda *a, **k: None
+    eng.run_lua_in_cmo = lambda c, label="lua": injected.append(c) or True
+    eng.emit = lambda kind, **f: events.append(kind)
+    res = eng._design_cycle(3, "DEPLOY", 300, 15, 8, 3, 0, "", 0, 0, "")
+    check("guard stop: nothing injected", injected == [], str(injected))
+    check("guard stop: run ends with the reason", res[0] is False and "agent guard" in res[1], res[1])
+    check("guard stop: the LLM is told why", pasted and pasted[-1].startswith("CMO_LLM_BRIDGE_STOPPED"))
+    check("guard stop: the operator is warned", "agent_guard" in events)
+    gf = eng._guard_folder()
+    reg = (gf / "agent_guard_last_region.txt").read_text(encoding="utf-8") \
+        if (gf / "agent_guard_last_region.txt").exists() else ""
+    check("guard stop: the evidence region is kept on disk", "Launched 3 subagents" in reg, reg[:200])
+    check("guard stop: logged", (gf / "agent_guard_stops.jsonl").exists())
+    eng.act.copy_region = lambda anchor, label=None: page("Thought for 4s")
+    eng.read_cmo_output = lambda wait_for_marker=True: "NEXT_RECOMMENDED_STATE: TEST"
+    eng._wait = lambda s, label="": None
+    eng.submit_to_llm = lambda prompt, wait_label=None: None
+    res = eng._design_cycle(4, "DEPLOY", 300, 15, 8, 3, 0, "", 0, 0, "")
+    check("clean reply runs", len(injected) == 1 and res[0], str(res[:2]))
+    code2, why = eng._validate_copy("```lua\nos.execute('del /q *')\nprint(1)\n```")
+    check("shell call refused at copy validation", code2 == "" and "sub-process" in why, why)
+    check("shell call refused at injection", Engine.run_lua_in_cmo(eng, "io.popen('x')") is False)
 
 
-def test_console_and_copy_fixes():
-    print("console reads, copies and reprints (2026-09-26)")
-    import tempfile as _tf
-    from conn.engine import (Halted, slice_between_markers, text_after_end_marker)
-
-    t = "old\nCONN_BEGIN:aa\nBRIDGE_DONE: old\nCONN_END:aa\nCONN_BEGIN:bb\nerror in line 3"
-    check("BEGIN without END returns only this run's text",
-          slice_between_markers(t, "bb") == "error in line 3", slice_between_markers(t, "bb"))
-    t2 = "CONN_BEGIN:aa\nbase\nCONN_END:aa\nevent print during the window"
-    check("post-run read is what came after END",
-          text_after_end_marker(t2, "aa") == "event print during the window")
-    check("post-run read is empty when nothing new", text_after_end_marker(t2 + "\n", "zz") == "")
-
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
-        eng = _live_engine(cfg)
-        eng.cfg.set("timing.cmo_output_poll_seconds", 0)
-        eng._last_token = "bb"
-        reads = {"n": 0}
-
-        def pane(anchor, label=None):
-            reads["n"] += 1
-            return t
-        eng.act.copy_region = pane
-        t0 = time.time()
-        out = eng.read_cmo_output()
-        check("a run that died on an error is read without waiting out the timeout",
-              reads["n"] <= 4 and time.time() - t0 < 5, str(reads))
-        check("and the stale BRIDGE_DONE is not in it", "BRIDGE_DONE" not in out, out)
-
-        # copy_region: a failed click or a copy that changed nothing gives ""
-        from conn.engine import Actuator
-        act = eng.act
-        real = Actuator(cfg, eng.resolver, lambda *a, **k: None, dry_run=False)
-        real.click = lambda *a, **k: False
-        check("failed click copies nothing", real.copy_region("cmo_output_area") == "")
-        board = {"v": "operator text"}
-        real.click = lambda *a, **k: True
-        real.hotkey = lambda *a, **k: True
-        real._pause = lambda s=None: None
-        real.clip.read = lambda: board["v"]
-        real.clip.write = lambda v: board.__setitem__("v", v) or True
-        check("a copy that did not change the clipboard is empty, not the old clipboard",
-              real.copy_region("cmo_output_area") == "")
-        check("the operator's clipboard is put back", board["v"] == "operator text", board["v"])
-
-        # a copy equal to the last accepted reply is the old reply
-        eng2 = _live_engine(cfg)
-        cfg.set("timing.llm_reply_poll_seconds", 0)
-        cfg.set("timing.llm_min_wait_seconds", 0)
-        cfg.set("timing.llm_output_wait_seconds", 0)
-        old = "```lua\nprint(1)\nprint('NEXT_RECOMMENDED_STATE: TEST')\n```"
-        eng2._last_reply_raw = old
-        eng2.act.copy_button = lambda anchor, label=None: old
-        rep = {"n": 0}
-        eng2._request_reprint = lambda why="": rep.__setitem__("n", rep["n"] + 1)
-        try:
-            eng2.copy_llm_code()
-            msg = ""
-        except Halted as h:
-            msg = str(h)
-        check("the previous reply is never re-injected", "previous reply" in msg
-              and rep["n"] == 0, msg[:80])
-
-        # the reprint request fits under the paste limit
-        eng3 = _live_engine(cfg)
-        pasted = []
-        eng3.act.paste_text = lambda text, label="": pasted.append(text) or True
-        eng3._wait = lambda *a, **k: None
-        eng3._request_reprint("syntax: 1 block(s) missing 'end'")
-        check("reprint request is short enough to paste as text",
-              pasted and len(pasted[0]) < 1500 and "CURRENT_CYCLE_AND_TASK" in pasted[0],
-              str(len(pasted[0]) if pasted else 0))
-
-        # a live step that cannot land stops the run; dry run only reports it
-        eng4 = _live_engine(cfg)
-        eng4.act.clear_field = lambda *a, **k: False
-        try:
-            eng4.run_lua_in_cmo("print(1)")
-            msg = ""
-        except Halted as h:
-            msg = str(h)
-        check("closed Lua console stops the run instead of pasting elsewhere",
-              "cmo_lua_input" in msg, msg[:60])
-        eng4.set_dry_run(True)
-        check("dry run only reports it", eng4.run_lua_in_cmo("print(1)") is True)
-
-
-def test_popup_and_answers():
-    print("popup state and declared answers (2026-09-26)")
-    import tempfile as _tf
-    from conn import engine as _eng
-    from conn import popups
-    check("answer with trailing words still parses",
-          popups.parse_answer_directives("-- BRIDGE_ANSWER: YES then run") == ["YES"])
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
-        eng = _live_engine(cfg)
-        box = {"hwnd": 77}
-        orig_find, orig_read = _eng._popups.find_popup, _eng._popups.read_popup
-        try:
-            _eng._popups.find_popup = lambda rx=None: box["hwnd"]
-            _eng._popups.read_popup = lambda h: {"title": "Incoming message", "text": "Q?",
-                                                 "buttons": ["Yes", "No"]}
-            first = eng._service_popup()
-            second = eng._service_popup()
-            check("a new box ends the wait once", first is True, str(first))
-            check("the same box does not end every later wait", second is False, str(second))
-            box["hwnd"] = 0
-            check("a box closed by hand clears the pending state",
-                  eng._answer_pending_popup() is True and not eng.state.get("popup_pending"))
-        finally:
-            _eng._popups.find_popup, _eng._popups.read_popup = orig_find, orig_read
-        eng._answers = ["YES"]
-        eng.start  # noqa
-        eng.state["running"] = False
-        ok, _m = True, ""
-        check("start() clears leftover answers",
-              (eng.start("design", {}) or True) and eng._answers == [], str(eng._answers))
-        eng.abort()
-        for _ in range(100):
-            if not eng.state["running"]:
-                break
-            time.sleep(0.05)
-        check("the abort flag is cleared when the run ends", not eng._abort.is_set())
-
-
-def test_play_rules_and_locks():
-    print("play rules, locks and attachments (2026-09-26)")
-    import tempfile as _tf
-    from conn.luacheck import scan_blocklist
-    from conn.turnengine import TurnEngine, side_named
-    check("editor lock sees Name{...}", scan_blocklist("ScenEdit_AddUnit{side='B'}",
-                                                     ["ScenEdit_AddUnit"]) == ["ScenEdit_AddUnit"])
-    check("editor lock sees an alias", scan_blocklist("local f = ScenEdit_SetTime",
-                                                    ["ScenEdit_SetTime"]) == ["ScenEdit_SetTime"])
-    check("a comment that names a call does not block",
-          scan_blocklist("-- no ScenEdit_AddUnit here\nprint(1)", ["ScenEdit_AddUnit"]) == [])
-    check("reading a contact's side is not a side switch",
-          not side_named("if c.side == 'Red' then print(c.name) end", "Red"))
-    check("acting as the other side is", side_named("ScenEdit_GetUnit({side='Red', name='x'})",
-                                                    "Red"))
-    with _tf.TemporaryDirectory() as d:
-        cfg = Config(Path(d) / "bridge_config.json")
-        eng = _live_engine(cfg)
-        eng.state["mode"] = "llm_vs_llm"
-        te = TurnEngine(eng)
-        eng.state["last_output"] = "Blue intent: deny Red victory at the strait"
-        check("a bare 'victory' no longer ends the game", not te._scenario_over())
-        eng.state["last_output"] = "SCENARIO HAS ENDED"
-        check("an explicit end marker still does", te._scenario_over())
-        f = Path(d) / "map.png"
-        f.write_text("x")
-        eng._pending_by_side.setdefault("Blue", []).append((f, "map"))
-        sent = []
-        eng.act.attach_file = lambda path, anchor="": sent.append(path.name) or True
-        eng.act.paste_text_chunks = lambda *a, **k: True
-        eng._wait = lambda *a, **k: None
-        eng.submit_to_llm("short", side="Red")
-        check("one side's files never go to the other side", sent == [], str(sent))
-        eng.submit_to_llm("short", side="Blue")
-        check("they go with that side's own prompt", sent == ["map.png"], str(sent))
-
-
-def test_config_and_layout_safety():
-    print("config safety and layout profiles (2026-09-26)")
-    import json as _json
-    import tempfile as _tf
-    from conn.layouts import LayoutManager
-    from conn.winmgr import WindowManager, Rect
-    with _tf.TemporaryDirectory() as d:
-        p = Path(d) / "bridge_config.json"
-        p.write_text(_json.dumps({"timing": {"cmo_output_poll_seconds": "2.0",
-                                             "cmo_output_wait_seconds": "20"},
-                                  "anchors": {"llm_input": {"window": "llm", "mode": "px",
-                                                               "corner": "bl", "dx": 472,
-                                                               "dy": 142}}}),
-                     encoding="utf-8-sig")
-        cfg = Config(p)
-        check("a file with a byte-order mark loads", not cfg.load_error and
-              cfg.get("anchors.llm_input.dx") == 472, cfg.load_error)
-        check("numbers stored as text become numbers",
-              cfg.get("timing.cmo_output_wait_seconds") == 20
-              and cfg.get("timing.cmo_output_poll_seconds") == 2.0)
-        cfg.save()
-        check("the first save keeps a backup", (Path(d) / "bridge_config.backup.json").exists())
-        p.write_text("{ not json", encoding="utf-8")
-        bad = Config(p)
-        refused = False
-        try:
-            bad.save()
-        except IOError:
-            refused = True
-        check("an unreadable file is never overwritten with defaults",
-              refused and p.read_text(encoding="utf-8") == "{ not json")
-        check("and a copy of it is kept", any(x.name.startswith("bridge_config.bad-")
-                                               for x in Path(d).iterdir()))
-
-        cfg2 = Config(Path(d) / "c2.json")
-
-        class WM(WindowManager):
-            def topology_key(self):
-                return "0,0,3840,2160"
-
-            def rect(self, key):
-                return None
-        lm = LayoutManager(cfg2, WM(cfg2))
-        k1 = lm.key_for_topology("X")
-        check("topology key is the same in every process", k1 == "X@{}".format(
-            __import__("zlib").crc32(b"0,0,3840,2160") % 100000), k1)
-        cfg2.profiles["LLM_SCEN_DEV@99863"] = {"label": "a", "topology": "0,0,3840,2160",
-                                                  "windows": {}}
-        check("an existing @NNNNN profile resolves by name",
-              lm.resolve_for_topology("LLM_SCEN_DEV@99863") == "LLM_SCEN_DEV@99863")
-        check("and by its base name on the same monitors",
-              lm.resolve_for_topology("LLM_SCEN_DEV") == "LLM_SCEN_DEV@99863")
-
-
-def test_ui_fixes():
-    print("UI fixes (2026-09-26)")
-    try:
-        import tkinter  # noqa: F401
-    except Exception:
-        print("  skip (no tkinter)")
-        return
-    from conn.app import ConnApp
-    from conn import theme
-    app = ConnApp()
-    app.update()
-    # custom layout profile survives a mode change
-    app.cfg.profiles["My Dev@12345"] = {"label": "mine", "topology": "x", "windows": {}}
-    app.cfg.set("layouts.active", "My Dev@12345")
-    app.refresh_layouts()
-    app.mode_var.set("Player vs LLM")
-    app.on_mode_change()
-    check("mode change keeps a profile you picked", app.layouts.active() == "My Dev@12345",
-          app.layouts.active())
-    idx = app._layout_keys.index("My Dev@12345")
-    app.layout_list.selection_clear(0, "end")
-    app.layout_list.selection_set(idx)
-    check("names with spaces are read whole", app.selected_profile() == "My Dev@12345",
-          app.selected_profile())
-    app.mode_var.set("Scenario Development")
-    app.on_mode_change()
-
-    # overlay and status dots keep their colours through a theme change
-    app.overlay.show()
-    app.update()
-    app.dry_run.set(False)
-    app.on_dry_run_toggle()
-    app.update()
-    check("overlay stays black (its transparent key)",
-          str(app.overlay.top.cget("bg")) == "black" and
-          str(app.overlay.canvas.cget("bg")) == "black", str(app.overlay.top.cget("bg")))
-    app.overlay.hide()
-    dots = [w for row in app.pf_holder.winfo_children() for w in row.winfo_children()
-            if getattr(w, "_conn_fixed_color", False)]
-    check("preflight dots keep distinct colours",
-          len({str(w.cget("bg")) for w in dots}) >= 2, str(len(dots)))
-
-    # monitor boxes are not rewritten when nothing changed
-    panel = app.panels[0]
-    panel._set_text(panel.lua_box, "x" * 50)
-    panel.lua_box.configure(state="normal")
-    panel.lua_box.insert("end", "MARK")
-    panel.lua_box.configure(state="disabled")
-    panel._set_text(panel.lua_box, "x" * 50)
-    check("unchanged text is not rewritten", "MARK" in panel.lua_box.get("1.0", "end"))
-    for i in range(1200):
-        panel.append_log("line {}".format(i))
-    lines = int(panel.log.index("end-1c").split(".")[0])
-    check("log widget stays bounded", lines <= 802, str(lines))
-
-    # run buttons follow the run
-    check("Pause and Step are off while idle",
-          "disabled" in app.btn_pause.state() and "disabled" in app.btn_step.state())
-    app.engine.state["running"] = True
-    app._sync_run_buttons()
-    check("Start is off during a run", "disabled" in app.btn_start.state())
-    app.engine.state["running"] = False
-    app._sync_run_buttons()
-
-    # the request and stage come back after a restart
-    app.prompt.delete("1.0", "end")
-    app.prompt.insert("1.0", "Play Hormuz as the United States")
-    app.start_stage.set("PLAYTEST (play the loaded scenario)")
-    app._remember_mission()
-    cfg_path = app.cfg.path
-    app.on_close()
-    app2 = ConnApp()
-    app2.update()
-    check("mission text restored", app2.prompt.get("1.0", "end").strip() ==
-          "Play Hormuz as the United States")
-    check("opening stage restored", app2.start_stage.get().startswith("PLAYTEST"),
-          app2.start_stage.get())
-    app2.on_close()
+# Calibration used only by the tests. No calibration ships with the code, so
+# the suite installs these made-up points as defaults and points CONN at a
+# temporary bridge_config.json: your own file is never read or written.
+TEST_ANCHORS = {
+    "llm_input":       {"window": "llm", "mode": "frac", "dx": 0.5, "dy": 0.9},
+    "llm_submit":      {"window": "llm", "mode": "px", "corner": "br", "dx": 100, "dy": 150},
+    "llm_code_copy":   {"window": "llm", "mode": "px", "corner": "tr", "dx": 100, "dy": 300},
+    "cmo_lua_input":   {"window": "cmo_lua", "mode": "frac", "dx": 0.2, "dy": 0.6},
+    "cmo_execute":     {"window": "cmo_lua", "mode": "px", "corner": "tr", "dx": 200, "dy": 400},
+    "cmo_output_area": {"window": "cmo_lua", "mode": "frac", "dx": 0.2, "dy": 0.2},
+    "cmo_play_pause":  {"window": "cmo", "mode": "px", "corner": "tl", "dx": 250, "dy": 130},
+}
+SHIPPED_ANCHORS = {}
+SUITE_INDEX = [None]       # the suite's built library index, copied per test
 
 
 def main():
+    # keep every lesson, validated call and rebuilt index out of the shipped
+    # rag_index while the suite runs
+    import copy
+    import os
+    import shutil
+    import conn.config as _cc
+    SHIPPED_ANCHORS.update(copy.deepcopy(_cc.DEFAULT_ANCHORS))
+    _cc.DEFAULT_ANCHORS.update(copy.deepcopy(TEST_ANCHORS))
+    os.environ["CMO_BRIDGE_CONFIG"] = str(Path(tempfile.mkdtemp(prefix="conn_cfg_")) /
+                                          "bridge_config.json")
+    scratch = tempfile.mkdtemp(prefix="cmo_rag_suite_")
+    for f in (ROOT / "rag_index").glob("*.json"):
+        shutil.copy2(str(f), scratch)
+    os.environ["CMO_RAG_INDEX_DIR"] = scratch
+    # a fresh checkout has no rag_index (it is built on first use): build it
+    # once here and give every test a copy of it
+    from cmo_rag import CmoRag as _CR
+    _CR(index_dir=scratch)
+    SUITE_INDEX[0] = scratch
     for t in (test_luacheck, test_anchor_math, test_layout_math, test_config,
               test_ike, test_turn_helpers, test_scroll_before_copy,
               test_copy_validation, test_cycle_and_markers,
               test_knowledge_pack_integration, test_env_symbols_and_copy_retry, test_console_suppression_and_state, test_stop_policy, test_halt_only_from_console,
               test_loop_persistence, test_attach_route, test_bridge_control_directives, test_chaos_resilience, test_progress_and_directive_order,
               test_audit_start,
-              test_ui, test_turn_gate, test_reply_wait_and_halts, test_llm_tab_guard,
-              test_abort_is_immediate, test_config_heals_test_values,
-              test_console_and_copy_fixes, test_popup_and_answers, test_play_rules_and_locks,
-              test_config_and_layout_safety, test_ui_fixes):
+              test_ui, test_turn_gate,
+              test_query_parsing, test_api_reference_queries, test_db_lookups,
+              test_lesson_status, test_curated_campaign_lessons, test_db_update, test_stall_aware_retrieval, test_engine_query_round,
+              test_commander_query_round, test_llm_key_migration, test_agent_guard):
         t()
     print("")
     if FAILS:

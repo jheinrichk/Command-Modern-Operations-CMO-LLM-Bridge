@@ -1,7 +1,7 @@
 """
 conn.mapshot  -  a picture of the CMO map for the model.
 
-The map window may be minimized, tiny, or buried under LLM and CONN.
+The map window may be minimized, tiny, or buried under the LLM and CONN.
 So the capture:
 
   1. records the window's placement (rect, minimized or not, z-order),

@@ -10,10 +10,26 @@ import tkinter as tk
 from .tooltips import tip
 from tkinter import ttk
 
-STAGES = ["AUDIT", "DESIGN", "PLAYTEST", "DEPLOY", "TEST", "EVALUATE", "REFINE", "RETEST",
-          "FIX_ERRORS", "REPORT", "DONE"]
-CHIP_TEXT = {"FIX_ERRORS": "FIX"}
 TURN_PHASES = ["AWAIT_TURN", "SITREP", "ORDERS", "ARBITER", "INJECT", "END_TURN"]
+# short names for the stage path; the loop does not run left to right, so
+# the panel shows the stage now and the path this run actually took
+SHORT = {"FIX_ERRORS": "FIX", "EVALUATE": "EVAL", "PLAYTEST": "PLAY"}
+
+
+def trail_text(trail, keep=8):
+    """'DESIGN c0 > FIX c1 x2 > DEPLOY c3' from [(cycle, stage), ...]: repeats
+    of one stage collapse into a count."""
+    runs = []
+    for cyc, st in trail or []:
+        name = SHORT.get(st, st)
+        if runs and runs[-1][0] == name:
+            runs[-1][2] += 1
+        else:
+            runs.append([name, cyc, 1])
+    parts = ["{} c{}{}".format(n, c, " x{}".format(k) if k > 1 else "") for n, c, k in runs]
+    if len(parts) > keep:
+        parts = ["..."] + parts[-keep:]
+    return " > ".join(parts)
 
 
 class MonitorPanel(ttk.Frame):
@@ -24,9 +40,6 @@ class MonitorPanel(ttk.Frame):
         self.pal = app.pal
         self.chips = {}
         self._log_lines = []
-        self._shown = {}            # widget -> text last written, to skip rewrites
-        self._log_limit = int(getattr(app, "cfg", None).get("ui.log_tail_lines", 800)
-                              if getattr(app, "cfg", None) else 800) or 800
         self._build()
 
     # -- construction ----------------------------------------------
@@ -36,24 +49,29 @@ class MonitorPanel(ttk.Frame):
         head.pack(fill="x", padx=6, pady=(6, 2))
         self.lbl_mode = ttk.Label(head, text="IDLE", style="Head.TLabel")
         self.lbl_mode.pack(side="left")
-        self.lbl_dry = ttk.Label(head, text="", style="Banner.TLabel")
-        self.lbl_dry.pack(side="right")
 
-        chipbar = ttk.Frame(self, style="TFrame")
-        chipbar.pack(fill="x", padx=6, pady=2)
-        for i, s in enumerate(STAGES):
-            txt = CHIP_TEXT.get(s, s)
-            lab = tk.Label(chipbar, text=txt[:4] if self.compact else txt,
-                           font=("Consolas", 8, "bold"), padx=4, pady=2,
-                           bg=pal["chip_off"], fg=pal["muted"])
-            lab.grid(row=0, column=i, padx=1, sticky="ew")
-            chipbar.grid_columnconfigure(i, weight=1)
-            self.chips[s] = lab
+        stagebar = ttk.Frame(self, style="TFrame")
+        stagebar.pack(fill="x", padx=6, pady=2)
+        self.lbl_stage = tip(tk.Label(stagebar, text="IDLE", font=("Consolas", 9, "bold"),
+                                      padx=8, pady=2, bg=pal["chip_off"], fg=pal["muted"]),
+                             "The stage the run is in now. The LLM's NEXT_RECOMMENDED_STATE "
+                             "line picks the next one, so stages repeat and loop.")
+        self.lbl_stage.pack(side="left")
+        self.lbl_trail = tip(ttk.Label(stagebar, text="", style="Muted.TLabel",
+                                       font=("Consolas", 8)),
+                             "The path this run has taken, oldest on the left. cN is the "
+                             "cycle a stage started in; xN means it ran N cycles in a row "
+                             "(FIX x3 is three repair cycles).")
+        self.lbl_trail.pack(side="left", padx=8, fill="x", expand=True)
+        self.chips["stage"] = self.lbl_stage
 
         counters = ttk.Frame(self, style="TFrame")
         counters.pack(fill="x", padx=6, pady=2)
-        self.lbl_counts = ttk.Label(counters, text="cycle 0   errors 0   retries 0",
-                                    style="Muted.TLabel", font=("Consolas", 9))
+        self.lbl_counts = tip(ttk.Label(counters, text="cycle 0   errors 0   retries 0",
+                                        style="Muted.TLabel", font=("Consolas", 9)),
+                              "failing: failing cycles in a row. retrieval L0 to L3: how far "
+                              "the library retrieval has widened because of them. queries: "
+                              "query-only replies answered this cycle with no CMO run.")
         self.lbl_counts.pack(side="left")
 
         ph = ttk.Frame(self, style="TFrame")
@@ -93,13 +111,6 @@ class MonitorPanel(ttk.Frame):
         tip(ttk.Button(ctrl, text="Abort", width=7, style="Danger.TButton",
                        command=self.app.abort),
             "Stop the run now. Nothing more is clicked or typed.").pack(side="left", padx=2)
-        if hasattr(self.app, "open_session_folder"):
-            tip(ttk.Button(ctrl, text="Session folder", command=self.app.open_session_folder),
-                "Open this run's folder: transcript, every script sent, the events log "
-                "and the report.").pack(side="right", padx=2)
-        tip(ttk.Button(ctrl, text="Copy log", command=self._copy_log),
-            "Copy the whole log (all lines kept, not only the filtered ones) to the "
-            "clipboard.").pack(side="right", padx=2)
 
         logf = ttk.Frame(self, style="TFrame")
         logf.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -111,19 +122,13 @@ class MonitorPanel(ttk.Frame):
                 "Show only log lines containing this text.")
         e.pack(side="right")
         self.filter_var.trace_add("write", lambda *_: self._render_log())
-        body = ttk.Frame(logf, style="TFrame")
-        body.pack(fill="both", expand=True)
-        self.log = tip(tk.Text(body, height=6 if self.compact else 10, wrap="none",
+        self.log = tip(tk.Text(logf, height=6 if self.compact else 10, wrap="none",
                                font=("Consolas", 8), bg=self.pal["entry"],
                                fg=self.pal["fg"], insertbackground=self.pal["fg"],
                                highlightthickness=0, borderwidth=0),
                        "Everything CONN did and saw this run, newest at the bottom. "
-                       "Scroll up to read; it stops following new lines until you "
-                       "scroll back to the bottom.")
-        sb = ttk.Scrollbar(body, orient="vertical", command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
+                       "RAG learned lines show what was added to the lesson store.")
+        self.log.pack(fill="both", expand=True)
         self.log.configure(state="disabled")
 
     def _text_block(self, title, height, expand_cb):
@@ -161,8 +166,7 @@ class MonitorPanel(ttk.Frame):
     # -- updates ----------------------------------------------------
     def set_palette(self, pal):
         self.pal = pal
-        for s, lab in self.chips.items():
-            lab.configure(bg=pal["chip_off"], fg=pal["muted"])
+        self.lbl_stage.configure(bg=pal["chip_off"], fg=pal["muted"])
         for t in (self.lua_box, self.out_box, self.log):
             t.configure(bg=pal["entry"], fg=pal["fg"])
         self.rag.configure(bg=pal["entry"], fg=pal["fg"])
@@ -172,15 +176,24 @@ class MonitorPanel(ttk.Frame):
         mode = state.get("mode", "idle")
         self.lbl_mode.configure(text="{}  {}".format(
             mode.upper(), "RUNNING" if state.get("running") else "IDLE"))
-        self.lbl_dry.configure(text=" DRY RUN " if state.get("dry_run") else "")
         stage = (state.get("stage") or "").upper()
-        for s, lab in self.chips.items():
-            if s == stage:
-                lab.configure(bg=pal["accent"], fg=pal["bg"])
-            else:
-                lab.configure(bg=pal["chip_off"], fg=pal["muted"])
+        running = bool(state.get("running"))
+        if state.get("turn") and mode != "design":
+            now = (state.get("phase") or "TURN").upper()
+        else:
+            now = SHORT.get(stage, stage) or "IDLE"
+        fail = stage == "FIX_ERRORS"
+        self.lbl_stage.configure(
+            text=now,
+            bg=(pal.get("warn", pal["accent"]) if fail else pal["accent"]) if running else pal["chip_off"],
+            fg=pal["bg"] if running else pal["muted"])
+        self.lbl_trail.configure(text=trail_text(state.get("trail"), 4 if self.compact else 8))
         counts = "cycle {}   errors {}   retries {}".format(
             state.get("cycle", 0), state.get("errors", 0), state.get("retries", 0))
+        if mode == "design":
+            counts += "   failing {}   retrieval L{}   queries {}".format(
+                state.get("fail_streak", 0), state.get("rag_level", 0),
+                state.get("query_rounds", 0))
         if state.get("turn"):
             counts = "turn {} {}   ".format(state.get("turn"), state.get("side", "")) + counts
         self.lbl_counts.configure(text=counts)
@@ -205,48 +218,23 @@ class MonitorPanel(ttk.Frame):
             self.lbl_phase.configure(text=label)
 
     def _set_text(self, widget, text):
-        # refresh() runs every 120 ms; rewriting unchanged text reset the
-        # scroll position and made the boxes impossible to read
-        text = text or ""
-        if self._shown.get(widget) == text:
-            return
-        self._shown[widget] = text
         widget.configure(state="normal")
         widget.delete("1.0", "end")
-        widget.insert("1.0", text)
+        widget.insert("1.0", text or "")
         widget.configure(state="disabled")
-
-    def _at_bottom(self):
-        try:
-            return self.log.yview()[1] >= 0.999
-        except Exception:
-            return True
 
     def append_log(self, line):
         self._log_lines.append(line)
-        limit = max(800, int(self._log_limit))
+        limit = 800
         if len(self._log_lines) > limit:
             self._log_lines = self._log_lines[-limit:]
         f = (self.filter_var.get() or "").lower()
         if f and f not in line.lower():
             return
-        follow = self._at_bottom()
         self.log.configure(state="normal")
         self.log.insert("end", line + "\n")
-        # keep the widget as bounded as the list; it grew without limit
-        extra = int(self.log.index("end-1c").split(".")[0]) - limit - 1
-        if extra > 0:
-            self.log.delete("1.0", "{}.0".format(extra + 1))
-        if follow:
-            self.log.see("end")
+        self.log.see("end")
         self.log.configure(state="disabled")
-
-    def _copy_log(self):
-        try:
-            self.clipboard_clear()
-            self.clipboard_append("\n".join(self._log_lines))
-        except Exception:
-            pass
 
     def _render_log(self):
         f = (self.filter_var.get() or "").lower()

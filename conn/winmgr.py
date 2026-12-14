@@ -15,7 +15,6 @@ Public surface:
     WindowManager.monitors()            list of Rect, one per display
 """
 
-import os
 import re
 import sys
 import threading
@@ -51,7 +50,6 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    SW_SHOWNOACTIVATE = 4
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -133,96 +131,6 @@ def _enum_windows():
     return out
 
 
-def _root_at(x, y):
-    """Top-level window under a screen point, or 0."""
-    import ctypes
-    from ctypes import wintypes
-    user32.WindowFromPoint.argtypes = [wintypes.POINT]
-    user32.WindowFromPoint.restype = wintypes.HWND
-    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    user32.GetAncestor.restype = wintypes.HWND
-    hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-    if not hwnd:
-        return 0
-    return user32.GetAncestor(hwnd, 2) or hwnd       # GA_ROOT
-
-
-def window_pid(hwnd):
-    """Process id that owns a window, or 0."""
-    if not IS_WINDOWS or not hwnd:
-        return 0
-    import ctypes
-    from ctypes import wintypes
-    pid = wintypes.DWORD()
-    try:
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    except Exception:
-        return 0
-    return int(pid.value)
-
-
-def point_is_own_window(x, y):
-    """True when a click at (x, y) would land on one of CONN's own windows
-    (the main window or the monitor strip). The calibration overlay is
-    click-through, so hit testing passes it and it never counts."""
-    if not IS_WINDOWS:
-        return False
-    try:
-        root = _root_at(x, y)
-        if not root or window_pid(root) != os.getpid():
-            return False
-        # the calibration overlay is WS_EX_TRANSPARENT: a real click goes
-        # through it, so it never blocks one
-        ex = user32.GetWindowLongW(root, -20)            # GWL_EXSTYLE
-        return not (ex & 0x00000020)                      # WS_EX_TRANSPARENT
-    except Exception:
-        return False
-
-
-def foreground_class():
-    """Window class of the foreground window ('#32770' for a file dialog)."""
-    if not IS_WINDOWS:
-        return ""
-    import ctypes
-    from ctypes import wintypes
-    try:
-        user32.GetForegroundWindow.restype = wintypes.HWND
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return ""
-        buf = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(hwnd, buf, 256)
-        return buf.value
-    except Exception:
-        return ""
-
-
-def window_title_at(x, y):
-    """Title of the top-level window under a screen point: the window a
-    click or paste at that point actually reaches. Empty off Windows."""
-    if not IS_WINDOWS:
-        return ""
-    import ctypes
-    from ctypes import wintypes
-    try:
-        user32.WindowFromPoint.argtypes = [wintypes.POINT]
-        user32.WindowFromPoint.restype = wintypes.HWND
-        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user32.GetAncestor.restype = wintypes.HWND
-        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-        if not hwnd:
-            return ""
-        root = user32.GetAncestor(hwnd, 2) or hwnd       # GA_ROOT
-        n = user32.GetWindowTextLengthW(root)
-        if n <= 0:
-            return ""
-        buf = ctypes.create_unicode_buffer(n + 1)
-        user32.GetWindowTextW(root, buf, n + 1)
-        return buf.value
-    except Exception:
-        return ""
-
-
 def _exe_for(hwnd):
     if not IS_WINDOWS:
         return ""
@@ -273,23 +181,9 @@ class WindowManager:
         found = {}
         if IS_WINDOWS:
             wins = _enum_windows()
-            # A browser tab titled "CMO Lua Console notes - LLM" matches the
-            # cmo_lua title rule, and the largest match wins, so Lua would be
-            # pasted into the browser. Windows owned by the browser (the llm
-            # exe rule) and by CONN itself only ever match their own keys.
-            browser_rx = (self.cfg.windows.get("llm") or {}).get("exe_regex") or ""
-            own_pid = os.getpid()
             for key, spec in self.cfg.windows.items():
                 best = None
                 for info in wins:
-                    if key not in ("llm", "conn"):
-                        try:
-                            if browser_rx and re.search(browser_rx, info.exe or "", re.I):
-                                continue
-                        except re.error:
-                            pass
-                        if window_pid(info.hwnd) == own_pid:
-                            continue
                     if _match(spec, info):
                         if best is None or rect_area(info.rect) > rect_area(best.rect):
                             best = info
@@ -304,65 +198,16 @@ class WindowManager:
             return self.tracked.get(key)
 
     def rect(self, key):
-        """Live rectangle of a tracked window.
-
-        A window that was closed (and maybe reopened elsewhere) is looked up
-        again instead of returning where it used to be. A minimized window
-        returns None: its rectangle is the off-screen -32000 placeholder, and
-        clicking there drives the pointer into a corner and trips
-        pyautogui's fail-safe."""
         info = self.info(key)
         if not info:
             return None
         if IS_WINDOWS:
             import ctypes
             from ctypes import wintypes
-            if not user32.IsWindow(info.hwnd):
-                self.refresh()
-                info = self.info(key)
-                if not info:
-                    return None
-            if user32.IsIconic(info.hwnd):
-                return None
             r = wintypes.RECT()
             if user32.GetWindowRect(info.hwnd, ctypes.byref(r)):
                 return Rect(r.left, r.top, r.right, r.bottom)
-            return None
         return info.rect
-
-    def is_minimized(self, key):
-        info = self.info(key)
-        if not info or not IS_WINDOWS:
-            return False
-        try:
-            return bool(user32.IsIconic(info.hwnd))
-        except Exception:
-            return False
-
-    def restore_if_minimized(self, key):
-        """Bring a minimized window back without giving it focus. Returns
-        True when it was minimized and has been restored."""
-        if not self.is_minimized(key):
-            return False
-        info = self.info(key)
-        try:
-            user32.ShowWindow(info.hwnd, SW_SHOWNOACTIVATE)
-            time.sleep(0.3)
-            self.log("{} was minimized; restored it without focus".format(key))
-            return True
-        except Exception:
-            return False
-
-    def z_order(self):
-        """Tracked keys from the top of the stacking order down."""
-        if not IS_WINDOWS:
-            return list(self.tracked.keys())
-        rank = {}
-        for i, w in enumerate(_enum_windows()):     # EnumWindows lists topmost first
-            rank.setdefault(w.hwnd, i)
-        with self._lock:
-            items = list(self.tracked.items())
-        return [k for k, _inf in sorted(items, key=lambda kv: rank.get(kv[1].hwnd, 1 << 30))]
 
     def all_rects(self):
         out = {}

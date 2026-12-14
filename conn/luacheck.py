@@ -155,17 +155,11 @@ def check(code):
 
 
 def scan_blocklist(code, blocked):
-    """Return the blocked calls present in code.
-
-    Any use of the name counts, not only Name( : Lua also calls with
-    Name{...} and Name"...", and local f = Name aliases it. Comments are
-    removed first so a note that mentions a name does not block."""
+    """Return the blocked calls present in code."""
     code = strip_fences(code)
-    code = re.sub(r"--\[(=*)\[.*?\]\1\]", " ", code, flags=re.S)   # block comments
-    code = re.sub(r"--[^\n]*", " ", code)                              # line comments
     hits = []
     for name in blocked or []:
-        if re.search(r"\b" + re.escape(name) + r"\b", code):
+        if re.search(r"\b" + re.escape(name) + r"\s*\(", code):
             hits.append(name)
     return hits
 

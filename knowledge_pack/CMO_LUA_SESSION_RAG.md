@@ -137,13 +137,18 @@ documented and works.
 ## 6. SPECIAL ACTIONS AND PROMPTS
 
 **`ScenEdit_MsgBox(text, 3)` is modal and pauses the simulation** while open.
-Returns 6 for Yes, 7 for No, 2 for Cancel. This is what makes prompt-driven
-scenarios possible.
+On build 1900.20 it returns the button name, `'Yes'`, `'No'` or `'Cancel'`.
+Older documentation gives 6, 7 and 2; reading the number made every answer in
+Election Day Surprise v2 count as the decline. Accept both forms:
+`local r = tostring(ScenEdit_MsgBox(t, 3)); local yes = (r == 'Yes' or r == '6')`.
+This is what makes prompt-driven scenarios possible. (Corrected Dec 2026; the
+earlier entry said 6/7/2 only.)
 
-**`ScenEdit_SpecialMessage(side, html)` renders HTML**, including
-`<img src="file:///...">` for local images and animated GIFs. The scenario
-description field renders HTML too. Side **briefing** fields do not: they are
-plain text, and there is no Lua setter for them or for the description.
+**`ScenEdit_SpecialMessage(side, html)` renders HTML**, including animated
+GIFs. The scenario description field renders HTML too. There is no Lua setter
+for the description or for a side briefing. Superseded in part by section 11:
+in play mode `file:///` images are refused, so embed pictures as data: URLs,
+and side briefings are edited through Edit HTML like the description.
 
 **`ScenEdit_GetSpecialAction` needs `mode = 'list'`.** Without it the query returns
 nothing and you will conclude your special actions were never created.
@@ -254,3 +259,126 @@ sides. This spoiled two full playtest runs.
 - **No Lua field exists for the scenario description or a side briefing.** The live wrapper field lists (`obj.fields`) were probed on this build: nothing description-like on the Scenario wrapper, nothing briefing-like on the Side wrapper. Those two remain pastes through Edit HTML.
 
 - **Play-mode HTML is a WebView2 page with no origin.** Chromium refuses file:// images for it ("Not allowed to load local resource"); the editor's older control allows them, which is why pictures show in the editor and not in play. Embed pictures as data: URLs, stored in the keystore for prompt windows and inline for briefings and the description. A 1 MB keystore value was accepted.
+
+---
+
+## 12. SUROVIKIN'S RETURN (The Fortress Belt, builds 5.3 to 5.9S2, Oct to Dec 2026)
+
+Learned building, patching and playtesting the four chapters through CONN on
+CMO build 1900.x. Paragraphs led by UNTESTED are claims a run has not yet
+confirmed; the bridge stores them as untested lessons.
+
+**`ScenEdit_ExecuteSpecialAction(sideName, actionName)` fails on this build**
+with NLua "Invalid arguments to method call" when given two strings. To run a
+scenario's special action from the console, repeat what its own script does:
+put the action's item on the scenario's queue and run the event action that
+serves it with `ScenEdit_ExecuteEventAction('<action name>')`.
+
+**`ScenEdit_ExecuteEventAction('<action name>')` runs an event action at once
+from the console**, and globals set from the console beforehand are visible to
+that LuaScript action in the same session. This is how a playtest script drove
+the chapter dispatcher (SR_DISPATCH) directly.
+
+**A single LuaScript event action of about 1 MB (21,000 lines) loads and runs.**
+Size of the action is not a limit; the time it takes on every firing is.
+
+**An aircraft that runs dry in the air stalled CMO at the same game time in
+every run.** In chapter 1 a Ukrainian Leleka-100 recon drone reached empty at
+05:30Z; the clock stopped advancing there whatever the decisions, and console
+scripts printed nothing after it. Keeping the recon drones fuelled or sending
+them home (build 5.9S2) removed the stall, confirmed in a Dec 2026 playtest.
+Never let an AI-flown aircraft reach empty fuel; give slow drones their own
+fuel watch.
+
+**An "airborne" test by speed and altitude above sea level is wrong both
+ways.** A watchdog that took speed over 60 kt as flying missed a 25 kt drone,
+and parked Su-25s and Ka-52s on a high airfield read above 150 m, so a test of
+"speed over 60 kt or altitude over 150 m" counted all eight parked aircraft as
+flying and no strike run was sent. Test the unit's condition (Parked, Readying,
+Taxiing) or altitude above the ground instead.
+
+**A fuel rule keyed on one condition word and one fuel record can silently do
+nothing.** The 15% send-home rule acted only when CMO reported "Airborne" and a
+single fuel record; with other wording or two records it gave no order and
+logged nothing. Log every unit a safety rule examines and skips, not only the
+ones it acts on.
+
+**A repeated send-home order is not proof the first one took.** One drone was
+sent home at 15% and again at 5% fuel 15 minutes later. Read the unit's state
+back after the order and escalate (new course, new base) when it has not
+changed.
+
+**Event script time caps the usable time compression.** The chapter's minute
+check took about 3.4 s and its 5-second checks about 1.1 s more, so about
+4.6 s of script ran for every game minute and the game could not pass about
+13x at any setting. Under load the clock also moved 0.28 to 0.75 game seconds
+per real second at x5. Size a run window from the fastest rate seen, and keep
+periodic work light.
+
+**Keep repeating events to 15, 30 and 60 minute loops, each light.** No
+10 minute loops; 1 and 5 second regular-time triggers only for brief, bounded
+work. A forum player reported freezes every 30 minutes on build 5.5.
+A unit-destroyed event that runs heavy work fires once per loss (96 times in
+one chapter run); have it queue the unit and return.
+
+**Dropping contacts by script floods the message log.** With a GNSS script
+dropping contacts every 5 seconds, Ukraine logged 6,369 new contacts in 2.5
+hours and gained or lost contact lines were 72% of 35,655 log messages.
+
+**CMO strike missions with standoff weapons often never fired.** In the build
+5.3 playtest CMO turned Su-34 glide bomb and Su-25 / Ka-52 rocket sorties home
+before release, and the script had to resolve the strikes. A bearing-only
+launch CMO accepts but does not fire leaves the aircraft closing on the
+target: send it home after one minute.
+
+**UNTESTED: flying a standoff run by script fixes it.** Build 5.4 flies each
+run to a release point outside air defence reach and launches there (a
+bearing-only launch where the database allows it, otherwise the script
+resolves the weapons). The Dec 2026 playtest still saw Su-25s return without
+firing; confirm releases by rounds remaining.
+
+**A once-a-minute release check misses fast aircraft.** At 575 kt a Su-34
+covers about 17.7 km a minute, more than the 8 km width of a 4 km release
+circle, so both passes fell between two checks and CMO sent the aircraft home
+with all 8 bombs. Release at the first check inside the circle or once
+the distance to the point starts to grow, or size the circle from the speed.
+
+**A sortie that comes home with its weapons is a different outcome from one
+that never left.** A glide run CMO turned home was logged "could not take off"
+because the script found it parked in mode go. Mark a run once airborne, and
+count "came back with its bombs" separately.
+
+**HTML fields: keep the description, each side briefing and each end screen
+under 30,000 characters.** The Surovikin's Return fields were kept to that
+limit with their pictures embedded.
+
+**Scenario Features as released: limited magazines, terrain type not
+Advanced.** Build 5.5 shipped with unlimited magazines and Advanced terrain (not
+recommended by the developers) ticked, and a forum player asked whether that
+was intended. Mobile units (artillery, launchers such as
+Iskander and Geran, drone teams, decoys) must not be autodetectable; fixed
+sites may be.
+
+**A Steam update can move a scenario to a newer database.** The chapter
+descriptions said DB3000 v515 while the scenarios already used v519. Read the loaded database before
+stating it in a description, and recheck DBIDs after a database change.
+
+**The player must sit on the playable side, not on a computer support side.**
+Prompts and special actions belong to the playable side (Russia, not Russian
+Strike Forces). Check `ScenEdit_PlayerSide()` at the top of any player-side
+script.
+
+**UNTESTED: unit fuel can be set by writing the fuel table back.** Read
+`u.fuel`, change each record's `.current` and assign the table back with
+`u.fuel = f`; the chapter scripts use this for the A-50U. Read it back after
+writing.
+
+**UNTESTED: one launch order per rocket makes CMO fire a full pod.** Build 5.6
+gives one launch order per S-13 rocket on a Su-25 loft run so CMO fires the
+whole pod salvo. Not yet confirmed by readback of rounds remaining.
+
+**UNTESTED: the "engage ambiguous targets" doctrine lets HIMARS and Lancet
+missions fire on uncertain positions.** CMO accepted the setting in build 5.4,
+but a run where those missions fired because of it has not been seen; the
+script fallback still flies the strike.
+

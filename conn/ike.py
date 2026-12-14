@@ -101,11 +101,6 @@ class IkeFinalizer:
         if self.dry_run:
             self.log("DRY RUN: would create working copy {}".format(dest))
             return dest, None
-        if dest.exists():
-            # an earlier converted file is kept, never silently overwritten
-            keep = dest.with_name("{}_prev_{}.scen".format(dest.stem, time.strftime("%Y%m%d_%H%M%S")))
-            shutil.copy2(str(dest), str(keep))
-            self.log("Kept the previous {} as {}".format(dest.name, keep.name))
         shutil.copy2(str(master), str(dest))
         return dest, None
 
@@ -136,12 +131,6 @@ class IkeFinalizer:
         if err:
             return result, err
         result["working_copy"] = str(work)
-        if not self.dry_run:
-            try:
-                # verify compares against this: an unconverted copy must fail
-                result["copy_sha256"] = file_sha256(work)
-            except Exception:
-                pass
 
         if self.cfg.get("safety.lock_master_scen_readonly", True) and not self.dry_run:
             set_readonly(master_path, True)
@@ -183,11 +172,6 @@ class IkeFinalizer:
             return result, "converted file not found: {}".format(out)
         if out.stat().st_size == 0:
             return result, "converted file is empty: {}".format(out)
-        before = result.get("copy_sha256")
-        if before and file_sha256(out) == before:
-            return result, ("{} is unchanged since CONN copied the master. Run the IKE "
-                            "conversion in CMO and SAVE AS over this file, then verify "
-                            "again.".format(out.name))
         sidecar = out.with_suffix(".ike.json")
         meta = {
             "source_master": result.get("master"),

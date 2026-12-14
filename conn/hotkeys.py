@@ -31,10 +31,6 @@ def parse(spec):
             vk = VK[part]
         elif len(part) == 1:
             vk = ord(part.upper())
-        else:
-            # a typo such as "crtl+alt+x" used to register Alt+X for the
-            # whole system; refuse the spec instead
-            return None
     return (mods, vk) if vk else None
 
 
@@ -58,13 +54,8 @@ class GlobalHotkey:
         self.thread.start()
         return True
 
-    def stop(self, wait=1.0):
-        """Stop and wait for the thread to unregister the key, so a new
-        hotkey for the same combination can be registered straight away."""
+    def stop(self):
         self._stop.set()
-        t = self.thread
-        if t is not None and t.is_alive():
-            t.join(wait)
 
     def _loop(self, mods, vk):
         import ctypes

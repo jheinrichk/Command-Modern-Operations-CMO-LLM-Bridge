@@ -7,7 +7,16 @@ Modern Operations DB3K SQLite database.
 
 Designed for DB3K_515.db3, but it uses table names that are stable in the
 schema discovered by the Stage-1 scanner and can work with compatible DB3K
-revisions.
+revisions (for example DB3K_519.db3 after a Steam update).
+
+Update the bridge's catalog to the database your CMO uses:
+
+    python cmo_db515_stage4_scanner.py --update-bridge
+    python ../../cmo_rag.py --build   (from this folder)
+
+--update-bridge picks the newest DB3K_*.db3 it finds (or the path you give
+after it), keeps the current files in _previous_<version>/ and writes the
+new ones here, with cmo_db_version.txt naming the database.
 
 No third-party Python packages are required.
 """
@@ -179,6 +188,26 @@ def enum_join(conn, table, alias, source_alias, source_column, out_alias):
             "%s.Description AS %s" % (alias, qident(out_alias)),
         )
     return "", "NULL AS %s" % qident(out_alias)
+
+
+def write_enum_tables(conn, out_dir):
+    """Full operator country and service name tables. The platform catalog
+    stores both as numeric codes; the loadout table resolves only the codes
+    that some aircraft uses, which leaves ship, submarine and facility codes
+    numeric. The bridge reads these two files when present."""
+    written = []
+    for table, name in (("EnumOperatorCountry", "cmo_enum_operatorcountry.csv"),
+                        ("EnumOperatorService", "cmo_enum_operatorservice.csv")):
+        if not table_exists(conn, table):
+            continue
+        cols = table_columns(conn, table)
+        if "ID" not in cols or "Description" not in cols:
+            continue
+        rows = [{"ID": r["ID"], "Description": r["Description"]}
+                for r in conn.execute("SELECT ID, Description FROM %s ORDER BY ID" % qident(table))]
+        export_csv(out_dir / name, rows, ["ID", "Description"])
+        written.append((name, len(rows)))
+    return written
 
 
 def fetch_aircraft_loadouts(conn):
@@ -632,7 +661,14 @@ def write_target_report(path, loadouts, weapon_rows):
 
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-def find_db_candidates(filename="DB3K_515.db3"):
+def _db_number(p):
+    import re as _re
+    m = _re.search(r"DB3K_(\d+)", Path(p).name, _re.IGNORECASE)
+    return int(m.group(1)) if m else -1
+
+
+def find_db_candidates(filename="DB3K_*.db3"):
+    """Every DB3K database found in the usual install places, newest first."""
     roots = [
         Path.cwd(),
         Path.home(),
@@ -647,12 +683,12 @@ def find_db_candidates(filename="DB3K_515.db3"):
 
     for root in roots:
         try:
-            p = root / filename
-            if p.is_file():
-                key = str(p.resolve()).lower()
-                if key not in seen:
-                    seen.add(key)
-                    found.append(p.resolve())
+            for p in root.glob(filename):
+                if p.is_file():
+                    key = str(p.resolve()).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(p.resolve())
         except Exception:
             pass
 
@@ -667,6 +703,7 @@ def find_db_candidates(filename="DB3K_515.db3"):
                     found.append(p.resolve())
         except Exception:
             pass
+    found.sort(key=_db_number, reverse=True)
     return found
 
 
@@ -679,7 +716,7 @@ def interactive_paths():
 
     detected = find_db_candidates()
     if detected:
-        print("Detected DB3K_515.db3:")
+        print("Detected databases (newest first):")
         for i, p in enumerate(detected, 1):
             print("  %d. %s" % (i, p))
         print("")
@@ -697,7 +734,7 @@ def interactive_paths():
     if not db_path.is_file():
         raise FileNotFoundError("Database file not found: %s" % db_path)
 
-    default_out = db_path.parent / "CMO_DB_515_STAGE4"
+    default_out = db_path.parent / "CMO_DB_{}_STAGE4".format(_db_number(db_path))
     raw_out = input(
         'Output folder [Enter = "%s"]: ' % default_out
     ).strip()
@@ -705,14 +742,45 @@ def interactive_paths():
     return db_path, out_dir
 
 
+HERE = Path(__file__).resolve().parent
+BRIDGE_FILES = ("cmo_platform_lookup_corrected.csv", "cmo_platform_lookup_corrected.lua",
+                "cmo_aircraft_lookup.csv", "cmo_aircraft_loadouts.csv",
+                "cmo_aircraft_loadout_weapons.csv", "cmo_aircraft_loadout_weapon_totals.csv",
+                "cmo_aircraft_loadouts.lua", "cmo_enum_operatorcountry.csv",
+                "cmo_enum_operatorservice.csv", "cmo_db_version.txt")
+
+
+def backup_bridge_catalog(out_dir):
+    """Keep the current catalog files before they are replaced."""
+    import shutil
+    cur = out_dir / "cmo_db_version.txt"
+    ver = cur.read_text(encoding="utf-8").strip() if cur.exists() else "DB3K_515"
+    dest = out_dir / "_previous_{}".format(ver)
+    n = 0
+    for name in BRIDGE_FILES:
+        src = out_dir / name
+        if src.exists():
+            dest.mkdir(exist_ok=True)
+            shutil.copy2(str(src), str(dest / name))
+            n += 1
+    if n:
+        print("Kept {} current file(s) in {}".format(n, dest))
+
+
 def run(db_path, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
         require_tables(conn)
+        if out_dir.resolve() == HERE:
+            backup_bridge_catalog(out_dir)
 
         print("Reading platform tables...")
         platforms = fetch_platforms(conn)
+
+        print("Writing operator country and service name tables...")
+        for name, n in write_enum_tables(conn, out_dir):
+            print("  {} ({} rows)".format(name, n))
 
         print("Reading aircraft table...")
         aircraft = fetch_aircraft(conn)
@@ -854,6 +922,7 @@ def run(db_path, out_dir):
             "\n".join(summary), encoding="utf-8"
         )
 
+        (out_dir / "cmo_db_version.txt").write_text(Path(db_path).stem + "\n", encoding="utf-8")
         print("")
         print("COMPLETE")
         print("  Platforms:                  %s" % len(platforms))
@@ -867,6 +936,18 @@ def run(db_path, out_dir):
 
 
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--update-bridge":
+        if len(sys.argv) >= 3:
+            db_path = Path(strip_quotes(sys.argv[2]))
+        else:
+            found = find_db_candidates()
+            if not found:
+                raise FileNotFoundError("No DB3K_*.db3 found; give its path after --update-bridge")
+            db_path = found[0]
+        print("Database: {}".format(db_path))
+        rc = run(db_path, HERE)
+        print("Now rebuild the bridge index:  python cmo_rag.py --build")
+        return rc
     interactive = len(sys.argv) < 3
     if interactive:
         db_path, out_dir = interactive_paths()
@@ -891,7 +972,7 @@ if __name__ == "__main__":
         traceback.print_exc()
         rc = 99
     finally:
-        if len(sys.argv) < 3:
+        if len(sys.argv) < 2:
             print("")
             try:
                 input("Press Enter to close...")

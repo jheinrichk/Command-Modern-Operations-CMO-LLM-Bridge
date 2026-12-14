@@ -1,12 +1,9 @@
 """
-conn.theme  -  two palettes and one switch.
-
-Dry run is not a checkbox you have to hunt for. When it is on the whole
-window changes colour, so there is never a doubt about whether CONN is
-allowed to touch the screen.
+conn.theme  -  CONN's palette and ttk styles, sized for the screen DPI.
 """
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 
 LIVE = {
@@ -26,26 +23,37 @@ LIVE = {
     "banner_fg": "#9fc7ea",
 }
 
-DRY = {
-    "name": "dry",
-    "bg": "#2b2410",
-    "panel": "#39301a",
-    "raised": "#4a3f22",
-    "fg": "#f6ead0",
-    "muted": "#cbb488",
-    "entry": "#1e1a0b",
-    "accent": "#e8b14a",
-    "ok": "#8fbf6a",
-    "warn": "#e8b14a",
-    "fail": "#e0574d",
-    "chip_off": "#544526",
-    "banner": "#6b5417",
-    "banner_fg": "#fff3d6",
-}
+def palette(_unused=None):
+    return LIVE
 
 
-def palette(dry_run):
-    return DRY if dry_run else LIVE
+def _sizes(root, style):
+    """Pixel sizes that follow the font and the screen DPI. Fonts are set in
+    points and grow with Windows display scaling; row heights, check boxes
+    and arrows are set in pixels and do not, so they are sized here from the
+    font's real line height (a fixed 22 px row cut text off at 200%)."""
+    try:
+        scale = max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
+    except Exception:
+        scale = 1.0
+    line = 0
+    for spec in (style.lookup("Treeview", "font"), "TkDefaultFont"):
+        try:
+            f = tkfont.nametofont(spec) if isinstance(spec, str) and spec else None
+            if f is not None:
+                line = max(line, int(f.metrics("linespace")))
+        except Exception:
+            pass
+    if line <= 0:
+        line = int(round(16 * scale))
+    return {
+        "row": line + max(6, int(round(line * 0.45))),
+        "indicator": max(12, int(round(line * 0.8))),
+        "arrow": max(14, int(round(line * 0.9))),
+        "pad": max(4, int(round(4 * scale))),
+        "tabx": int(round(12 * scale)),
+        "taby": int(round(6 * scale)),
+    }
 
 
 def apply_theme(root, pal):
@@ -55,6 +63,7 @@ def apply_theme(root, pal):
         style.theme_use("clam")
     except Exception:
         pass
+    z = _sizes(root, style)
     style.configure(".", background=pal["bg"], foreground=pal["fg"],
                     fieldbackground=pal["entry"], bordercolor=pal["raised"])
     style.configure("TFrame", background=pal["bg"])
@@ -67,30 +76,36 @@ def apply_theme(root, pal):
     style.configure("Banner.TLabel", background=pal["banner"],
                     foreground=pal["banner_fg"], font=("Segoe UI", 10, "bold"))
     style.configure("TButton", background=pal["raised"], foreground=pal["fg"],
-                    borderwidth=1, focusthickness=0, padding=4)
+                    borderwidth=1, focusthickness=0, padding=z["pad"])
     style.map("TButton",
               background=[("active", pal["accent"]), ("disabled", pal["panel"])],
               foreground=[("active", pal["bg"]), ("disabled", pal["muted"])])
     style.configure("Accent.TButton", background=pal["accent"], foreground=pal["bg"])
     style.configure("Danger.TButton", background=pal["fail"], foreground="#ffffff")
-    style.configure("TCheckbutton", background=pal["bg"], foreground=pal["fg"])
-    style.configure("Dry.TCheckbutton", background=pal["banner"],
-                    foreground=pal["banner_fg"], font=("Segoe UI", 10, "bold"))
+    style.configure("TCheckbutton", background=pal["bg"], foreground=pal["fg"],
+                    indicatorsize=z["indicator"])
+    style.configure("TRadiobutton", indicatorsize=z["indicator"])
     style.configure("TNotebook", background=pal["bg"], borderwidth=0)
     style.configure("TNotebook.Tab", background=pal["panel"], foreground=pal["muted"],
-                    padding=(12, 6))
+                    padding=(z["tabx"], z["taby"]))
     style.map("TNotebook.Tab",
               background=[("selected", pal["raised"])],
               foreground=[("selected", pal["fg"])])
     style.configure("Treeview", background=pal["entry"], fieldbackground=pal["entry"],
-                    foreground=pal["fg"], borderwidth=0, rowheight=22)
-    style.configure("Treeview.Heading", background=pal["raised"], foreground=pal["fg"])
+                    foreground=pal["fg"], borderwidth=0, rowheight=z["row"])
+    style.configure("Treeview.Heading", background=pal["raised"], foreground=pal["fg"],
+                    padding=(z["pad"], max(2, z["pad"] // 2)))
     style.map("Treeview", background=[("selected", pal["accent"])],
               foreground=[("selected", pal["bg"])])
     style.configure("TEntry", fieldbackground=pal["entry"], foreground=pal["fg"])
     style.configure("TCombobox", fieldbackground=pal["entry"], foreground=pal["fg"],
                     background=pal["raised"], arrowcolor=pal["fg"],
-                    selectbackground=pal["entry"], selectforeground=pal["fg"])
+                    selectbackground=pal["entry"], selectforeground=pal["fg"],
+                    arrowsize=z["arrow"])
+    style.configure("TSpinbox", fieldbackground=pal["entry"], foreground=pal["fg"],
+                    background=pal["raised"], arrowcolor=pal["fg"], arrowsize=z["arrow"])
+    style.configure("Vertical.TScrollbar", arrowsize=z["arrow"])
+    style.configure("Horizontal.TScrollbar", arrowsize=z["arrow"])
     style.map("TCombobox",
               fieldbackground=[("readonly", pal["entry"]), ("disabled", pal["panel"])],
               foreground=[("readonly", pal["fg"])],
@@ -108,11 +123,6 @@ def apply_theme(root, pal):
 
 
 def _recolor(widget, pal):
-    # Widgets that must keep their own colours: the calibration overlay
-    # (black is its transparent key; repainting it made a full-screen,
-    # always-on-top sheet) and the preflight status dots.
-    if getattr(widget, "_conn_fixed_color", False):
-        return
     try:
         cls = widget.winfo_class()
     except Exception:

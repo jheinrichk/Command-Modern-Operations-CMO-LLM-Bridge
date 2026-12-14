@@ -5,8 +5,8 @@ An anchor is stored as a position inside a named window rather than as an
 absolute screen point, so moving or resizing a window never invalidates
 calibration and the same file works across monitors and DPI scales.
 
-    {"window": "cmo_lua", "mode": "frac", "dx": 0.147, "dy": 0.630}
-    {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 246, "dy": 127}
+    {"window": "cmo_lua", "mode": "frac", "dx": 0.25, "dy": 0.60}
+    {"window": "cmo",     "mode": "px", "corner": "tl", "dx": 200, "dy": 100}
 
 "frac" scales with the window and suits fields and content areas.
 "px" holds a fixed offset from a corner and suits toolbar and edge buttons.
