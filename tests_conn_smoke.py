@@ -1562,7 +1562,7 @@ def test_click_order():
         def rect(self, key):
             return rects.get(key)
 
-    def run(paste_max):
+    def run(paste_max, replies=None):
         cfgp = Path(tempfile.mkdtemp()) / "bridge_config.json"
         cfgp.write_text(json.dumps({"anchors": anchors}), encoding="utf-8")
         cfg = Config(cfgp)
@@ -1578,9 +1578,10 @@ def test_click_order():
         log = []
         w = {"focus": None, "clip": "", "sel": False, "lua": "", "out": "", "prompt": "",
              "reply": "", "page": "", "n": 0}
-        replies = ["print('built')\nprint('BRIDGE_CONTROL: RUNFOR=60')\n"
-                   "print('NEXT_RECOMMENDED_STATE: DEPLOY')",
-                   "print('deployed')\nprint('NEXT_RECOMMENDED_STATE: DONE')"]
+        replies = replies or [
+            "print('built')\nprint('BRIDGE_CONTROL: RUNFOR=60')\n"
+            "print('NEXT_RECOMMENDED_STATE: DEPLOY')",
+            "print('deployed')\nprint('NEXT_RECOMMENDED_STATE: DONE')"]
 
         class Clip(object):
             @staticmethod
@@ -1657,6 +1658,14 @@ def test_click_order():
     check("oversized prompt: Ctrl+U, file name, Open, pointer, then the same cycle",
           ok and seq.startswith(send + "llm_input > [ctrl+u] > [ctrl+v] > [enter] > "
                                 "llm_input > [ctrl+v] > " + reply + lua + test_window), seq[:400])
+    to_test = "print('built')\nprint('NEXT_RECOMMENDED_STATE: TEST')"
+    ok, seq = run(10 ** 6, [to_test, "print('checked')\nprint('NEXT_RECOMMENDED_STATE: EVALUATE')"])
+    check("a TEST stage runs its automatic test window", ok and "cmo_play_pause" in seq, seq[-300:])
+    for held in ("print('BRIDGE_CONTROL: PAUSE')", "print('TEST_GATE: CLOSED')",
+                 "print('BUILD_COMPLETE: false')"):
+        ok, seq = run(10 ** 6, [to_test, held + "\nprint('NEXT_RECOMMENDED_STATE: EVALUATE')"])
+        check("no automatic test window after " + held, ok and "cmo_play_pause" not in seq,
+              seq[-300:])
 
 
 def test_audit_start():

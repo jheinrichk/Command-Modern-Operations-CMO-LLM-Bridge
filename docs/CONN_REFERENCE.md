@@ -197,6 +197,12 @@ all separate ops, and the line is recognised inside a Lua print, with quotes
 and parens stripped from the values. A malformed op is logged and skipped:
 directive handling can never end a run.
 
+In a TEST or RETEST stage with no window of its own, CONN runs a test window
+after the script. It does not when the reply holds the clock:
+`BRIDGE_CONTROL: PAUSE` on its own (no PLAY or RUNFOR), or a printed
+`TEST_GATE: CLOSED` or `BUILD_COMPLETE: false` from a build that is not ready
+to run. The log then says the automatic test window was skipped.
+
 ## 4c. When a run stops
 
 A run keeps working until one of these is true:

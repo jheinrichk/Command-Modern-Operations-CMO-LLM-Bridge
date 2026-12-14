@@ -36,7 +36,7 @@ DESIGN → EXECUTE → TEST → EVALUATE → REFINE → RETEST → REPORT
 
 1. **Design:** The LLM proposes a Lua step based on the request and the local CommandLua reference.
 2. **Execute:** CONN checks the script and sends it to CMO.
-3. **Test:** When asked, CONN runs the clock for a test window at the compression you set and pauses it.
+3. **Test:** CONN runs the clock for a test window at the compression you set and pauses it. A reply that says `BRIDGE_CONTROL: PAUSE` or prints `TEST_GATE: CLOSED` holds the clock instead.
 4. **Evaluate:** CMO's actual results are returned for inspection.
 5. **Refine:** The LLM fixes observed errors or adjusts the scenario, then retests.
 6. **Report:** The run ends with a summary and a record of the executed steps.

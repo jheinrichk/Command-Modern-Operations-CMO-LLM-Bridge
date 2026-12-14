@@ -131,7 +131,9 @@ BRIDGE_INSTRUCTION = (
     "  OPS_ARE:PLAY_OR_PAUSE_OR_RUNFOR=<seconds>;"
     "SEPARATE_MULTIPLE_OPS_WITH_SEMICOLONS_e.g._'BRIDGE_CONTROL: RUNFOR=900';"
     "TIME_COMPRESSION_IS_SET_BY_HAND_BY_THE_OPERATOR;THE_BRIDGE_CANNOT_CHANGE_IT,"
-    "RESET_OR_RELOAD_THE_SCENARIO\n"
+    "RESET_OR_RELOAD_THE_SCENARIO;"
+    "IN_A_TEST_STAGE_THE_BRIDGE_RUNS_A_TEST_WINDOW_UNLESS_THE_REPLY_SAYS_'BRIDGE_CONTROL: PAUSE'"
+    "_OR_PRINTS_'TEST_GATE: CLOSED'(BUILD_NOT_READY_TO_RUN)\n"
     "OUTPUT:CODE_FIRST;NO_PROSE_BEFORE_CODE\n"
     "FORMAT_HARD_REQUIREMENT:START_EXACTLY_WITH_TRIPLE_BACKTICK_LUA_AND_END_EXACTLY_WITH_TRIPLE_BACKTICK"
 )
@@ -1458,8 +1460,13 @@ class Engine:
             return {"window": False}
 
     def _apply_directives(self, raw):
-        result = {"window": False}
+        result = {"window": False, "hold": False}
         ops = parse_control_directives(raw)
+        names = {o for o, _a in ops}
+        # a PAUSE with nothing that runs the clock is an instruction to hold:
+        # the automatic test window of a TEST stage must not start
+        if "PAUSE" in names and not names & {"PLAY", "START", "RUNFOR"}:
+            result["hold"] = True
         if not ops or not self.sim:
             return result
         self.emit("log", text="BRIDGE_CONTROL: {}".format(
@@ -1771,9 +1778,14 @@ class Engine:
         ran = self.apply_directives(raw)
         window_done = bool(ran and ran.get("window"))
         ending = extract_next_state(output) in ("DONE", "REPORT")
+        hold = bool(ran and ran.get("hold")) or build_gate_closed(raw) or build_gate_closed(output)
         if stage in ("TEST", "RETEST") and not window_done and not ending:
-            self._safe("test window", self.test_window, secs)
-            window_done = True
+            if hold:
+                self.emit("log", text="automatic test window skipped: the reply said PAUSE "
+                                      "or TEST_GATE: CLOSED")
+            else:
+                self._safe("test window", self.test_window, secs)
+                window_done = True
         if window_done:
             ok, post = self._safe("post-run read", self.read_cmo_output)
             if ok and post and post.strip():
@@ -2006,6 +2018,15 @@ def drop_echoed_script(text, code):
 
 
 SUPPRESS_CALL = re.compile(r"Tool_EmulateNoConsole\s*[(,]\s*true\b", re.IGNORECASE)
+
+
+_TEST_GATE = re.compile(r"\bTEST_GATE\s*[:=]\s*CLOSED\b|\bBUILD_COMPLETE\s*[:=]\s*(?:false|no|0)\b",
+                        re.IGNORECASE)
+
+
+def build_gate_closed(text):
+    """True when a reply or its output says the build is not ready to run."""
+    return bool(_TEST_GATE.search(text or ""))
 
 
 def neutralize_console_suppression(code):
