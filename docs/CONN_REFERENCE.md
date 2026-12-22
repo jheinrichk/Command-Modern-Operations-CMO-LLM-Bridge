@@ -603,35 +603,3 @@ tests_conn_smoke.py   headless smoke tests
 CONN.pyw              double-click launcher without a console window
 make_conn_shortcut.*  Desktop and Start menu shortcut with the CONN icon
 ```
-
----
-
-## 11. Confirm on your end
-
-These cannot be executed in the environment where this was written:
-
-- `SetWindowPos` against the CMO window. Some builds run borderless
-  fullscreen and ignore position requests. If CMO will not move, run it
-  windowed.
-- `SetWinEventHook` behaviour under your DPI setup. If live tracking looks
-  slow, set `ui.use_winevent_hook` to false to use polling.
-- `RegisterHotKey` for `ctrl+alt+x`. Another application may already own it.
-- Every anchor. None ships calibrated; capture and test click each one on
-  your own screen before the first live run.
-- The IKE conversion Lua path and its popup sequence.
-- The `llm_scroll_bottom` anchor. The chat page shows its scroll-to-bottom
-  button only when the view is not already at the bottom; when hidden, the
-  click lands on the conversation itself. Test click it with a long reply
-  scrolled up.
-- The agent guard markers. They were written from Silent Night's list and
-  the wording chat pages commonly use; if your chat page labels agent or tool
-  activity differently, add a pattern under `agent_guard.markers`. A false
-  stop shows the matching line in the log and in
-  `agent_guard_last_region.txt`.
-- The shortcut maker (`make_conn_shortcut.bat`) and the taskbar icon. It
-  looks for the py launcher (`pyw.exe`), then `pythonw.exe` on PATH.
-- `cmo_play_pause`: an older config's play point is kept on migration.
-  Test click it once.
-- The LLM window match. `windows.llm.title_regex` ships blank, which takes
-  the largest browser window. With more than one browser window open, put
-  part of the chat tab's title in Settings > Windows.

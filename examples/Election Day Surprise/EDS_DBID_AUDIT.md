@@ -384,7 +384,7 @@ entries are used.
 - **Tor-M1 Fordow** (3785): Dezful [Tor-M1K copy] point defence
 - **Tor-M1 Isfahan** (3785): Dezful [Tor-M1K copy] point defence
 - **Tor-M1 Bushehr NPP** (3785): Dezful [Tor-M1K copy] point defence
-- **Jericho 3 Plt Sdot Micha A** (1554): confirm on your end which of 1554/1555 carries the 1.0 MT warhead
+- **Jericho 3 Plt Sdot Micha A** (1554): not yet verified which of 1554/1555 carries the 1.0 MT warhead
 - **RSAF F-15SA (crated)** (2780): Maintenance loadout = shrink-wrapped, unflyable
 - **Ras Al-Khair Power and Desal** (598): Gas power station template; Gulf desal plants are co-sited power and water stations
 - **Ras Al-Khair Desal Intake** (17): Building (Pump House) template for the seawater intake and RO halls

@@ -40,7 +40,7 @@ The scanner finds the newest `DB3K_*.db3` under your Steam and Matrix Games fold
 3. Open the Lua console from the editor menus. Untick **Echo input script on result text**.
 4. Leave the clock paused. Set the time compression you want by hand; CONN never changes it. Enter the same number as **Your time compression** on CONN's Settings tab.
 
-Confirm on your end: the menu names for the blank scenario and the Lua console differ between CMO versions.
+The menu names for the blank scenario and the Lua console differ between CMO versions.
 
 ## 5. Prepare the LLM chat
 

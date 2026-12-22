@@ -122,13 +122,3 @@ python qa/harness.py "C:\path\to\CMO_LLM_Bridge\knowledge_pack"
 It parses every file, runs the full build against the mock, checks every CMO symbol against the knowledge pack's API index, compiles every embedded event script and plays eleven runs (the full ladder, solo against the computer, stand down, a first strike by Iran, ceasefires, each collapse rule, an unreadable answer and the 72 h ending). It ends with `HARNESS: ALL CHECKS PASSED`. Re-run it after any edit.
 
 The mock is not CMO. It proves the logic and the state machine, not CMO's behaviour.
-
-## Confirm on your end
-
-Read these in the build output the first time you run it:
-
-- Part 03 prints the naval patrol type CMO accepted (`naval patrol: ...`). On `strike` the boats are a fixed target list.
-- Part 03 prints `fuel doctrine Joker20 / YesLastUnit` under each strike mission. If it prints nothing, set Joker and "RTB when the last unit reaches it" in the Mission Editor.
-- Part 04 prints `window layer: HTML windows`. Otherwise the plain boxes are used.
-- Part 04 prints which timer drives the fuel watchdog.
-- Parts 00 and 05 print `refuel=1` (air refuelling not allowed).
